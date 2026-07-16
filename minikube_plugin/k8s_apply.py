@@ -1,0 +1,132 @@
+"""Small kubernetes_asyncio create-or-patch helpers for bootstrap()'s synchronous context.
+
+`ClusterProvider`/`StorageProtocolHandler`/`RegistryProtocolHandler.bootstrap()` are synchronous
+methods (mirroring every other core/plugin bootstrap() — e.g. `GkeClusterProvider.bootstrap` uses
+a synchronous `google-auth` session), so the K8s object application these bootstrap() hooks need
+runs a small async body via `run_k8s()`/`asyncio.run()` rather than becoming async itself. Mirrors
+`backend/services/app_deployment.py`'s `_create_or_patch_namespaced` pattern and reuses its
+request-timeout constant.
+"""
+import asyncio
+
+from kubernetes_asyncio import config as k8s_config, client
+from kubernetes_asyncio.client.exceptions import ApiException
+
+from backend.services.k8s_client import API_REQUEST_TIMEOUT_SECONDS
+
+
+async def _create_or_patch(create, patch) -> None:
+    try:
+        await create()
+    except ApiException as e:
+        if e.status != 409:
+            raise
+        await patch()
+
+
+def run_k8s(coro_fn):
+    """Run an async body against the local kubeconfig — the host's Minikube, reachable because
+    the bootstrap container mounts `~/.kube` from the host and runs with `--network host` (see
+    minikube_vm.py's module docstring) — and return its result."""
+    async def _wrapper():
+        await k8s_config.load_kube_config()
+        return await coro_fn()
+    return asyncio.run(_wrapper())
+
+
+async def ensure_namespace(name: str) -> None:
+    core_api = client.CoreV1Api()
+    namespace = client.V1Namespace(metadata=client.V1ObjectMeta(name=name))
+    await _create_or_patch(
+        create=lambda: core_api.create_namespace(namespace, _request_timeout=API_REQUEST_TIMEOUT_SECONDS),
+        patch=lambda: core_api.patch_namespace(name, namespace, _request_timeout=API_REQUEST_TIMEOUT_SECONDS),
+    )
+
+
+async def apply_secret(namespace: str, name: str, *, string_data=None, data=None, secret_type=None) -> None:
+    core_api = client.CoreV1Api()
+    secret = client.V1Secret(
+        api_version="v1", kind="Secret",
+        metadata=client.V1ObjectMeta(name=name, namespace=namespace),
+        type=secret_type, string_data=string_data, data=data,
+    )
+    await _create_or_patch(
+        create=lambda: core_api.create_namespaced_secret(
+            namespace, secret, _request_timeout=API_REQUEST_TIMEOUT_SECONDS),
+        patch=lambda: core_api.patch_namespaced_secret(
+            name, namespace, secret, _request_timeout=API_REQUEST_TIMEOUT_SECONDS),
+    )
+
+
+async def apply_config_map(namespace: str, name: str, data: dict) -> None:
+    core_api = client.CoreV1Api()
+    config_map = client.V1ConfigMap(
+        api_version="v1", kind="ConfigMap",
+        metadata=client.V1ObjectMeta(name=name, namespace=namespace),
+        data=data,
+    )
+    await _create_or_patch(
+        create=lambda: core_api.create_namespaced_config_map(
+            namespace, config_map, _request_timeout=API_REQUEST_TIMEOUT_SECONDS),
+        patch=lambda: core_api.patch_namespaced_config_map(
+            name, namespace, config_map, _request_timeout=API_REQUEST_TIMEOUT_SECONDS),
+    )
+
+
+async def apply_deployment(namespace: str, deployment) -> None:
+    apps_api = client.AppsV1Api()
+    name = deployment.metadata.name
+    await _create_or_patch(
+        create=lambda: apps_api.create_namespaced_deployment(
+            namespace, deployment, _request_timeout=API_REQUEST_TIMEOUT_SECONDS),
+        patch=lambda: apps_api.patch_namespaced_deployment(
+            name, namespace, deployment, _request_timeout=API_REQUEST_TIMEOUT_SECONDS),
+    )
+
+
+async def apply_service(namespace: str, service) -> None:
+    core_api = client.CoreV1Api()
+    name = service.metadata.name
+    await _create_or_patch(
+        create=lambda: core_api.create_namespaced_service(
+            namespace, service, _request_timeout=API_REQUEST_TIMEOUT_SECONDS),
+        patch=lambda: core_api.patch_namespaced_service(
+            name, namespace, service, _request_timeout=API_REQUEST_TIMEOUT_SECONDS),
+    )
+
+
+async def apply_persistent_volume(pv) -> None:
+    core_api = client.CoreV1Api()
+    name = pv.metadata.name
+    await _create_or_patch(
+        create=lambda: core_api.create_persistent_volume(
+            pv, _request_timeout=API_REQUEST_TIMEOUT_SECONDS),
+        patch=lambda: core_api.patch_persistent_volume(
+            name, pv, _request_timeout=API_REQUEST_TIMEOUT_SECONDS),
+    )
+
+
+async def apply_persistent_volume_claim(namespace: str, pvc) -> None:
+    core_api = client.CoreV1Api()
+    name = pvc.metadata.name
+    await _create_or_patch(
+        create=lambda: core_api.create_namespaced_persistent_volume_claim(
+            namespace, pvc, _request_timeout=API_REQUEST_TIMEOUT_SECONDS),
+        patch=lambda: core_api.patch_namespaced_persistent_volume_claim(
+            name, namespace, pvc, _request_timeout=API_REQUEST_TIMEOUT_SECONDS),
+    )
+
+
+async def wait_deployment_available(namespace: str, name: str, timeout_seconds: int = 300) -> None:
+    apps_api = client.AppsV1Api()
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_seconds
+    while True:
+        deployment = await apps_api.read_namespaced_deployment(
+            name, namespace, _request_timeout=API_REQUEST_TIMEOUT_SECONDS)
+        for condition in (deployment.status.conditions or []):
+            if condition.type == "Available" and condition.status == "True":
+                return
+        if loop.time() >= deadline:
+            raise RuntimeError(f"Timed out waiting for Deployment {namespace}/{name} to become available")
+        await asyncio.sleep(3)

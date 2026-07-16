@@ -1,0 +1,13 @@
+{
+  "name": "ymerflow-minikube-plugin",
+  "version": "0.1.0",
+  "private": true,
+  "nagelfluh": {
+    "remoteName": "minikube_plugin",
+    "entry": "src/index.jsx"
+  },
+  "peerDependencies": {
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0"
+  }
+}

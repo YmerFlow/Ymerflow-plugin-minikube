@@ -1,0 +1,286 @@
+"""docker-v2 protocol handler — wraps the self-hosted Docker Registry v2 that this plugin's
+`bootstrap()` deploys inside Minikube (namespace `registry`, NodePort 30500, self-signed TLS,
+htpasswd basic auth) — this was `dev/setup-registry.sh`, now ported into `kubernetes_asyncio`
+calls (matching `app_deployment.py`'s style) and deleted, per
+docs/plans/minikube-provisioning-plugin.md. This is the only registry protocol this plugin ships;
+any other protocol (e.g. Google Artifact Registry) is a different plugin's job.
+
+`RegistryBackend.config` shape for this protocol:
+    {
+        "user": "...",       # htpasswd basic-auth username
+        "password": "...",   # htpasswd basic-auth password
+        "host": "...",       # bare host/IP, no scheme or port (config.env REGISTRY_PUBLIC_HOST)
+        "port": 30500,       # NodePort the registry is published on
+    }
+
+Every method here is genuinely per-backend-parametrized: it reads `config` (this specific
+backend's connection info) rather than global `settings` — same pattern
+`storage_protocol.py` follows. `image_url`/`pull_credentials`/`configure_push_auth`/
+`test_connection` all take `config` explicitly (no held instance state), consistent with every
+other ABC method here and with how `StorageProtocolHandler`/`ClusterProvider` handlers are
+called — `get_registry_protocol_handler()` hands back a fresh, stateless instance each time.
+
+Self-signed TLS (Level A: encrypt, skip server-identity verification — see
+docs/plans/done/self-signed-tls-minio-registry.md) is a `docker-v2`-specific concern: the CA-
+fetch logic lives here (`fetch_ca_pem`), adapted from `backend/routers/admin.py`'s
+`_fetch_registry_ca_pem`. Nothing in the ABC has any concept of CA pinning — a protocol that
+doesn't need it (a real managed registry with a CA-issued cert) simply never implements anything
+resembling this."""
+import base64
+import os
+import ssl
+import subprocess
+import urllib.request
+import urllib.error
+import asyncio
+
+import bcrypt
+from kubernetes_asyncio import client
+
+from backend.config import settings
+from backend.services.registry_protocols import RegistryProtocolHandler
+from minikube_plugin.minikube_vm import ensure_minikube_running, data_dir
+from minikube_plugin.k8s_apply import (
+    ensure_namespace, apply_secret, apply_config_map, apply_deployment, apply_service,
+    wait_deployment_available, run_k8s,
+)
+
+DEFAULT_PORT = 30500
+REGISTRY_NAMESPACE = "registry"
+JOBS_NAMESPACE = "nagelfluh-jobs"
+
+# Pinned exactly like dev/images.env (kept in manual sync with it).
+REGISTRY_IMAGE = "registry:2.8.3"
+
+
+def _host_port(config: dict) -> tuple:
+    host = config.get("host")
+    if not host:
+        raise ValueError("docker-v2 registry config is missing 'host'")
+    port = config.get("port", DEFAULT_PORT)
+    return host, port
+
+
+def _minikube_ip() -> str:
+    try:
+        proc = subprocess.run(["minikube", "ip"], capture_output=True, text=True, check=True)
+        return proc.stdout.strip() or "127.0.0.1"
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return "127.0.0.1"
+
+
+def _ensure_self_signed_cert(cert_dir: str) -> tuple[str, str]:
+    """Reuses a persisted cert if one already exists under NAGELFLUH_DATA_DIR (survives
+    `minikube delete`), otherwise mints a new one — same openssl invocation as the deleted
+    dev/setup-registry.sh. Level A TLS, so SANs don't matter beyond being present."""
+    cert_file = os.path.join(cert_dir, "tls.crt")
+    key_file = os.path.join(cert_dir, "tls.key")
+    if os.path.exists(cert_file) and os.path.exists(key_file):
+        return cert_file, key_file
+
+    os.makedirs(cert_dir, exist_ok=True)
+    minikube_ip = _minikube_ip()
+    subprocess.run([
+        "openssl", "req", "-x509", "-nodes", "-newkey", "rsa:2048",
+        "-keyout", key_file, "-out", cert_file,
+        "-days", "3650", "-subj", "/CN=registry",
+        "-addext",
+        f"subjectAltName=DNS:registry,DNS:registry.registry.svc.cluster.local,"
+        f"DNS:localhost,IP:127.0.0.1,IP:{minikube_ip}",
+    ], check=True, capture_output=True)
+    os.chmod(key_file, 0o600)
+    return cert_file, key_file
+
+
+def _bcrypt_htpasswd(user: str, password: str) -> str:
+    """Docker Registry v2's htpasswd auth requires bcrypt (the -apr1/MD5 htpasswd form used by
+    nginx elsewhere in this repo is rejected)."""
+    hashed = bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
+    return f"{user}:{hashed}"
+
+
+_REGISTRY_CONFIG_YML = """\
+version: 0.1
+log:
+  fields:
+    service: registry
+storage:
+  filesystem:
+    rootdirectory: /var/lib/registry
+  delete:
+    enabled: true
+auth:
+  htpasswd:
+    realm: nagelfluh-registry
+    path: /auth/htpasswd
+http:
+  addr: :5000
+  tls:
+    certificate: /certs/tls.crt
+    key: /certs/tls.key
+  headers:
+    X-Content-Type-Options: [nosniff]
+"""
+
+
+async def _bootstrap_async(user: str, password: str) -> None:
+    cert_dir = os.path.join(data_dir(), "certs", "registry")
+    cert_file, key_file = _ensure_self_signed_cert(cert_dir)
+    with open(cert_file, "rb") as f:
+        cert_bytes = f.read()
+    with open(key_file, "rb") as f:
+        key_bytes = f.read()
+
+    await ensure_namespace(REGISTRY_NAMESPACE)
+    await ensure_namespace(JOBS_NAMESPACE)
+
+    await apply_secret(
+        REGISTRY_NAMESPACE, "registry-tls", secret_type="kubernetes.io/tls",
+        data={
+            "tls.crt": base64.b64encode(cert_bytes).decode(),
+            "tls.key": base64.b64encode(key_bytes).decode(),
+        },
+    )
+    await apply_secret(
+        REGISTRY_NAMESPACE, "registry-htpasswd",
+        string_data={"htpasswd": _bcrypt_htpasswd(user, password)},
+    )
+    await apply_config_map(REGISTRY_NAMESPACE, "registry-config", {"config.yml": _REGISTRY_CONFIG_YML})
+
+    deployment = client.V1Deployment(
+        api_version="apps/v1", kind="Deployment",
+        metadata=client.V1ObjectMeta(name="registry", namespace=REGISTRY_NAMESPACE),
+        spec=client.V1DeploymentSpec(
+            replicas=1,
+            selector=client.V1LabelSelector(match_labels={"app": "registry"}),
+            template=client.V1PodTemplateSpec(
+                metadata=client.V1ObjectMeta(labels={"app": "registry"}),
+                spec=client.V1PodSpec(containers=[client.V1Container(
+                    name="registry",
+                    image=REGISTRY_IMAGE,
+                    image_pull_policy="IfNotPresent",
+                    ports=[client.V1ContainerPort(container_port=5000, name="http")],
+                    env=[client.V1EnvVar(name="REGISTRY_HTTP_SECRET", value="nagelfluh-registry-secret")],
+                    volume_mounts=[
+                        client.V1VolumeMount(name="config", mount_path="/etc/docker/registry", read_only=True),
+                        client.V1VolumeMount(name="registry-storage", mount_path="/var/lib/registry"),
+                        client.V1VolumeMount(name="tls-certs", mount_path="/certs", read_only=True),
+                        client.V1VolumeMount(name="htpasswd", mount_path="/auth", read_only=True),
+                    ],
+                )], volumes=[
+                    client.V1Volume(name="config", config_map=client.V1ConfigMapVolumeSource(name="registry-config")),
+                    client.V1Volume(name="registry-storage", empty_dir=client.V1EmptyDirVolumeSource()),
+                    client.V1Volume(name="tls-certs", secret=client.V1SecretVolumeSource(secret_name="registry-tls")),
+                    client.V1Volume(name="htpasswd", secret=client.V1SecretVolumeSource(
+                        secret_name="registry-htpasswd",
+                        items=[client.V1KeyToPath(key="htpasswd", path="htpasswd")],
+                    )),
+                ]),
+            ),
+        ),
+    )
+    await apply_deployment(REGISTRY_NAMESPACE, deployment)
+
+    await apply_service(REGISTRY_NAMESPACE, client.V1Service(
+        api_version="v1", kind="Service",
+        metadata=client.V1ObjectMeta(name="registry", namespace=REGISTRY_NAMESPACE),
+        spec=client.V1ServiceSpec(
+            type="NodePort",
+            selector={"app": "registry"},
+            ports=[client.V1ServicePort(port=5000, target_port=5000, node_port=DEFAULT_PORT, name="http")],
+        ),
+    ))
+    await apply_service(JOBS_NAMESPACE, client.V1Service(
+        api_version="v1", kind="Service",
+        metadata=client.V1ObjectMeta(name="registry", namespace=JOBS_NAMESPACE),
+        spec=client.V1ServiceSpec(
+            type="ExternalName",
+            external_name=f"registry.{REGISTRY_NAMESPACE}.svc.cluster.local",
+            ports=[client.V1ServicePort(port=5000, target_port=5000, name="http")],
+        ),
+    ))
+
+    await wait_deployment_available(REGISTRY_NAMESPACE, "registry", timeout_seconds=60)
+
+
+class DockerV2ProtocolHandler(RegistryProtocolHandler):
+    def image_url(self, config: dict, repository: str, tag: str) -> str:
+        host, port = _host_port(config)
+        return f"{host}:{port}/{repository}:{tag}"
+
+    async def pull_credentials(self, config: dict) -> dict:
+        # Static htpasswd credential — never expires (expires_at=None means "reuse the
+        # pod-launch-time value", see Design decision 4 in
+        # docs/plans/registry-backend-hooks.md), no minting/refresh needed.
+        return {
+            "username": config.get("user"),
+            "password": config.get("password"),
+            "expires_at": None,
+        }
+
+    def configure_push_auth(self, config: dict) -> None:
+        """`docker login host:port -u user --password-stdin` — preserves today's
+        docker/build.sh behavior (see that file's `docker login "${REGISTRY_URL}" -u
+        "${REGISTRY_USER}" --password-stdin` line)."""
+        host, port = _host_port(config)
+        password = config.get("password", "")
+        subprocess.run(
+            ["docker", "login", f"{host}:{port}", "-u", config.get("user", ""), "--password-stdin"],
+            input=password.encode(),
+            check=True,
+        )
+
+    async def test_connection(self, config: dict) -> None:
+        """Validate connectivity/credentials by hitting the registry's v2 API root with basic
+        auth. The registry's cert is self-signed (Level A TLS — encrypt, skip server-identity
+        verification), so certificate verification is intentionally disabled here, same as
+        fetch_ca_pem's raw TLS handshake below."""
+        host, port = _host_port(config)
+        url = f"https://{host}:{port}/v2/"
+        request = urllib.request.Request(url)
+        user = config.get("user", "")
+        password = config.get("password", "")
+        if user or password:
+            auth = base64.b64encode(f"{user}:{password}".encode()).decode()
+            request.add_header("Authorization", f"Basic {auth}")
+
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+
+        def _do_request():
+            try:
+                with urllib.request.urlopen(request, timeout=10, context=ctx) as resp:
+                    resp.read()
+            except urllib.error.HTTPError as e:
+                # A registry that reaches the v2 API and rejects credentials is reachable but
+                # misconfigured/misauthenticated — surface that distinctly from a network failure.
+                raise RuntimeError(f"docker-v2 registry at {host}:{port} rejected the request: HTTP {e.code}") from e
+            except urllib.error.URLError as e:
+                raise RuntimeError(f"Could not reach docker-v2 registry at {host}:{port}: {e.reason}") from e
+
+        await asyncio.to_thread(_do_request)
+
+    def bootstrap(self, config: dict) -> dict:
+        """Real provisioning: bring up the host's Minikube if needed, mint/reuse a self-signed
+        TLS cert + bcrypt htpasswd credential, and apply the registry Deployment/Service — then
+        return the enriched config `pull_credentials`/`image_url`/etc. already expect."""
+        ensure_minikube_running(config)
+        user = os.environ.get("REGISTRY_USER", config.get("user") or "nagelfluh")
+        password = os.environ.get("REGISTRY_PASSWORD", config.get("password") or "nagelfluh")
+        host = config.get("host") or settings.registry_public_host
+        if not host:
+            raise ValueError(
+                "docker-v2 bootstrap needs a public host to address the registry by — set "
+                "REGISTRY_PUBLIC_HOST in config.env or 'host' in REGISTRY_CONFIG_JSON."
+            )
+        run_k8s(lambda: _bootstrap_async(user, password))
+        return {**config, "user": user, "password": password, "host": host, "port": DEFAULT_PORT}
+
+    def fetch_ca_pem(self, config: dict) -> str:
+        """The registry's self-signed cert IS its own CA (Level A TLS — see
+        docs/plans/done/self-signed-tls-minio-registry.md), so we can just fetch whatever cert
+        it presents live over TLS rather than needing filesystem/Secret access to wherever this
+        plugin's bootstrap() happened to persist it."""
+        host, port = _host_port(config)
+        return ssl.get_server_certificate((host, port))
