@@ -14,14 +14,32 @@ from kubernetes_asyncio.client.exceptions import ApiException
 
 from backend.services.k8s_client import API_REQUEST_TIMEOUT_SECONDS
 
+# A cluster-installed admission webhook (e.g. Kueue's, which mutates every Deployment
+# create/update cluster-wide with failurePolicy: Fail) can be briefly unreachable — its pod
+# sandbox got recreated, it's still starting, etc. — causing the apiserver to reject an
+# otherwise-valid request with a 500. That's transient, not a real conflict, so retry a few
+# times before giving up rather than crashing bootstrap() over a few seconds of webhook downtime.
+WEBHOOK_RETRY_ATTEMPTS = 3
+WEBHOOK_RETRY_DELAY_SECONDS = 2
+
+
+async def _call_with_webhook_retry(call):
+    for attempt in range(1, WEBHOOK_RETRY_ATTEMPTS + 1):
+        try:
+            return await call()
+        except ApiException as e:
+            if e.status < 500 or attempt == WEBHOOK_RETRY_ATTEMPTS:
+                raise
+            await asyncio.sleep(WEBHOOK_RETRY_DELAY_SECONDS)
+
 
 async def _create_or_patch(create, patch) -> None:
     try:
-        await create()
+        await _call_with_webhook_retry(create)
     except ApiException as e:
         if e.status != 409:
             raise
-        await patch()
+        await _call_with_webhook_retry(patch)
 
 
 def run_k8s(coro_fn):

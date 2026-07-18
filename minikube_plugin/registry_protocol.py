@@ -27,6 +27,7 @@ fetch logic lives here (`fetch_ca_pem`), adapted from `backend/routers/admin.py`
 doesn't need it (a real managed registry with a CA-issued cert) simply never implements anything
 resembling this."""
 import base64
+import ipaddress
 import os
 import ssl
 import subprocess
@@ -69,10 +70,15 @@ def _minikube_ip() -> str:
         return "127.0.0.1"
 
 
-def _ensure_self_signed_cert(cert_dir: str) -> tuple[str, str]:
+def _ensure_self_signed_cert(cert_dir: str, host: str) -> tuple[str, str]:
     """Reuses a persisted cert if one already exists under NAGELFLUH_DATA_DIR (survives
     `minikube delete`), otherwise mints a new one — same openssl invocation as the deleted
-    dev/setup-registry.sh. Level A TLS, so SANs don't matter beyond being present."""
+    dev/setup-registry.sh, plus `host` (REGISTRY_PUBLIC_HOST/config['host']) in the SAN list.
+    Level A TLS means clients skip server-identity verification when *connecting through code
+    that opts into it* (test_connection/fetch_ca_pem above, in-cluster job pulls) — but the host's
+    own `docker login`/`docker push` (prod/runall-minikube.sh Step 5) go through the system's
+    regular Docker client, which does NOT skip hostname verification, so `host` must actually be
+    present or those fail with an x509 'certificate is valid for ... not ...' error."""
     cert_file = os.path.join(cert_dir, "tls.crt")
     key_file = os.path.join(cert_dir, "tls.key")
     if os.path.exists(cert_file) and os.path.exists(key_file):
@@ -80,13 +86,18 @@ def _ensure_self_signed_cert(cert_dir: str) -> tuple[str, str]:
 
     os.makedirs(cert_dir, exist_ok=True)
     minikube_ip = _minikube_ip()
+    try:
+        ipaddress.ip_address(host)
+        host_san = f"IP:{host}"
+    except ValueError:
+        host_san = f"DNS:{host}"
     subprocess.run([
         "openssl", "req", "-x509", "-nodes", "-newkey", "rsa:2048",
         "-keyout", key_file, "-out", cert_file,
         "-days", "3650", "-subj", "/CN=registry",
         "-addext",
         f"subjectAltName=DNS:registry,DNS:registry.registry.svc.cluster.local,"
-        f"DNS:localhost,IP:127.0.0.1,IP:{minikube_ip}",
+        f"DNS:localhost,IP:127.0.0.1,IP:{minikube_ip},{host_san}",
     ], check=True, capture_output=True)
     os.chmod(key_file, 0o600)
     return cert_file, key_file
@@ -123,9 +134,9 @@ http:
 """
 
 
-async def _bootstrap_async(user: str, password: str) -> None:
+async def _bootstrap_async(user: str, password: str, host: str) -> None:
     cert_dir = os.path.join(data_dir(), "certs", "registry")
-    cert_file, key_file = _ensure_self_signed_cert(cert_dir)
+    cert_file, key_file = _ensure_self_signed_cert(cert_dir, host)
     with open(cert_file, "rb") as f:
         cert_bytes = f.read()
     with open(key_file, "rb") as f:
@@ -274,7 +285,7 @@ class DockerV2ProtocolHandler(RegistryProtocolHandler):
                 "docker-v2 bootstrap needs a public host to address the registry by — set "
                 "REGISTRY_PUBLIC_HOST in config.env or 'host' in REGISTRY_CONFIG_JSON."
             )
-        run_k8s(lambda: _bootstrap_async(user, password))
+        run_k8s(lambda: _bootstrap_async(user, password, host))
         return {**config, "user": user, "password": password, "host": host, "port": DEFAULT_PORT}
 
     def fetch_ca_pem(self, config: dict) -> str:

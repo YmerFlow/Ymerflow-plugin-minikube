@@ -47,6 +47,23 @@ def _run(args, **kwargs):
     return subprocess.run(args, check=True, **kwargs)
 
 
+def _chown_to_host_owner() -> None:
+    """The bootstrap container runs as root (needs root to reach the host's Docker socket — see
+    the module docstring), so anything `minikube start` writes into the bind-mounted ~/.minikube /
+    ~/.kube lands root-owned on the HOST too, breaking the invoking user's own `minikube`/`kubectl`
+    afterward (e.g. dev/prepull-images.sh, run host-side as that user, right after this bootstrap
+    step). HOST_UID/HOST_GID (set by prod/runall-minikube.sh / dev/runall.sh from `id -u`/`id -g`)
+    identify that user; chown the two directories back to them. A no-op when unset — e.g. dev mode,
+    where bootstrap already runs natively as the host user and never hits this in the first place."""
+    host_uid = os.environ.get("HOST_UID")
+    host_gid = os.environ.get("HOST_GID")
+    if not host_uid or not host_gid:
+        return
+    for path in (os.path.expanduser("~/.minikube"), os.path.expanduser("~/.kube")):
+        if os.path.exists(path):
+            _run(["chown", "-R", f"{host_uid}:{host_gid}", path])
+
+
 def _minikube_status_running() -> bool:
     try:
         proc = subprocess.run(
@@ -170,9 +187,16 @@ def ensure_minikube_running(config: dict | None = None) -> None:
             "--insecure-registry=10.0.0.0/8",
             "--insecure-registry=192.168.0.0/16",
             "--insecure-registry=172.16.0.0/12",
+            # This bootstrap container always runs as root (needs root to reach the host's Docker
+            # socket, see the module docstring) — minikube's docker driver otherwise refuses to
+            # start under root out of caution about permissions on ~/.minikube, which here is a
+            # deliberate bind-mount, not an accident.
+            "--force",
             *start_flags,
         ])
 
     if _minikube_status_running():
         _run(["minikube", "ssh", "--", "sudo", "mkdir", "-p",
               "/mnt/nagelfluh-data/postgres", "/mnt/nagelfluh-data/minio"])
+
+    _chown_to_host_owner()

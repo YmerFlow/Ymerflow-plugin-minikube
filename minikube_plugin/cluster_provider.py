@@ -16,6 +16,7 @@ docs/plans/minikube-provisioning-plugin.md:
 Runtime connection mechanics stay identical to the generic 'kubeconfig' type — both are ultimately
 just a stored kubeconfig dict/string (see `KubeconfigClusterProvider`, imported from core, not
 duplicated — same relationship `GkeK8sClient` has to core's `K8sClient`)."""
+import base64
 import os
 
 import yaml
@@ -28,6 +29,31 @@ from minikube_plugin.k8s_apply import ensure_namespace, run_k8s
 
 _DEFAULT_JOBS_NAMESPACE = "nagelfluh-jobs"
 
+# path-based kubeconfig field -> its inline-data equivalent, per the kubeconfig v1 schema.
+_CERT_PATH_KEYS = {
+    "certificate-authority": "certificate-authority-data",
+    "client-certificate": "client-certificate-data",
+    "client-key": "client-key-data",
+}
+
+
+def _flatten_kubeconfig(parsed: dict) -> dict:
+    """Embed any file-path-referenced certs (certificate-authority/client-certificate/client-key)
+    as inline base64 data instead, mirroring `kubectl config view --flatten`. Minikube's own
+    kubeconfig references these by path on the HOST filesystem (e.g. ~/.minikube/ca.crt) — fine
+    for this bootstrap container, which has that same path bind-mounted, but this dict is also
+    stored as CLUSTER_CONFIG_JSON and read by the in-cluster nagelfluh-deploy-app Job, which has
+    no access to the host filesystem at all. Must run here, before the paths go out of scope."""
+    for section_key, entry_key in (("clusters", "cluster"), ("users", "user")):
+        for entry in parsed.get(section_key) or []:
+            inner = entry.get(entry_key) or {}
+            for path_key, data_key in _CERT_PATH_KEYS.items():
+                path = inner.pop(path_key, None)
+                if path:
+                    with open(os.path.expanduser(path), "rb") as f:
+                        inner[data_key] = base64.b64encode(f.read()).decode()
+    return parsed
+
 
 def _local_kubeconfig() -> dict:
     path = os.path.expanduser(os.environ.get("KUBECONFIG", "~/.kube/config"))
@@ -35,7 +61,7 @@ def _local_kubeconfig() -> dict:
         parsed = yaml.safe_load(f)
     if not isinstance(parsed, dict):
         raise RuntimeError(f"{path} did not parse as a kubeconfig mapping")
-    return parsed
+    return _flatten_kubeconfig(parsed)
 
 
 class MinikubeClusterProvider(NodePortAppDeploymentMixin, KubeconfigClusterProvider):
