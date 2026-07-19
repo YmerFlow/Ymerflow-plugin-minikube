@@ -33,11 +33,11 @@ async def _call_with_webhook_retry(call):
             await asyncio.sleep(WEBHOOK_RETRY_DELAY_SECONDS)
 
 
-async def _create_or_patch(create, patch) -> None:
+async def _create_or_patch(create, patch, extra_conflict_statuses=()) -> None:
     try:
         await _call_with_webhook_retry(create)
     except ApiException as e:
-        if e.status != 409:
+        if e.status != 409 and e.status not in extra_conflict_statuses:
             raise
         await _call_with_webhook_retry(patch)
 
@@ -103,6 +103,12 @@ async def apply_deployment(namespace: str, deployment) -> None:
 
 
 async def apply_service(namespace: str, service) -> None:
+    """A NodePort Service that already exists (e.g. the registry's, re-bootstrapped) re-creates
+    as a 422 "provided port is already allocated" rather than the usual 409 "already exists" —
+    the apiserver's port allocator validates nodePort availability before the name-uniqueness
+    check ever runs, so it rejects a create attempt that collides with the Service's own
+    already-assigned port. Treat 422 as a conflict too, so this still falls back to patch()
+    instead of failing every idempotent re-run once the Service exists."""
     core_api = client.CoreV1Api()
     name = service.metadata.name
     await _create_or_patch(
@@ -110,6 +116,7 @@ async def apply_service(namespace: str, service) -> None:
             namespace, service, _request_timeout=API_REQUEST_TIMEOUT_SECONDS),
         patch=lambda: core_api.patch_namespaced_service(
             name, namespace, service, _request_timeout=API_REQUEST_TIMEOUT_SECONDS),
+        extra_conflict_statuses=(422,),
     )
 
 

@@ -32,6 +32,7 @@ import json
 import os
 import ssl
 import subprocess
+import sys
 import tempfile
 import urllib.request
 import urllib.error
@@ -272,14 +273,20 @@ class DockerV2ProtocolHandler(RegistryProtocolHandler):
                 json.dump({"auths": {f"{host}:{port}": {"auth": auth_b64}}}, f)
 
             tar_path = os.path.join(workdir, "image.tar")
-            subprocess.run(["docker", "save", local_image_ref, "-o", tar_path], check=True)
+            # stdout redirected to stderr: crane push prints the digest-qualified ref it
+            # pushed to stdout, which would otherwise leak onto the same stdout stream
+            # nagelfluh-build-and-push uses to print the resolved (tag-based) image ref,
+            # corrupting it into a two-line "digest-ref\ntag-ref" string that then gets
+            # persisted verbatim as Environment.docker_image and rejected by Kubernetes
+            # as an invalid image reference.
+            subprocess.run(["docker", "save", local_image_ref, "-o", tar_path], stdout=sys.stderr, check=True)
             subprocess.run([
                 "docker", "run", "--rm", "--network", "host",
                 "-v", f"{workdir}:/work:ro",
                 "-e", "DOCKER_CONFIG=/work",
                 "--entrypoint", "crane", CRANE_IMAGE,
                 "push", "--insecure", "/work/image.tar", remote_ref,
-            ], check=True)
+            ], stdout=sys.stderr, check=True)
 
         return remote_ref
 
