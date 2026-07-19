@@ -1,5 +1,6 @@
 """MinIO bucket and IAM management service using Python SDK."""
 import logging
+import os
 import secrets
 import json
 import hashlib
@@ -16,13 +17,23 @@ from backend.config import settings
 logger = logging.getLogger(__name__)
 
 
+def _minio_client_binary() -> str:
+    """Path to the minio-client (mc) binary this plugin ships as package data
+    (bin/minio-client, downloaded by setup.py's _download_minio_client() at install time — so the
+    binary travels with the plugin instead of being baked into the host's core backend image). Falls
+    back to a bare `minio-client` looked up on PATH if the bundled copy isn't present (e.g. an
+    install run with NAGELFLUH_SKIP_MC_DOWNLOAD=1, where the plugin's own install-deps.sh put it on
+    PATH instead)."""
+    bundled = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin", "minio-client")
+    return bundled if os.path.exists(bundled) else "minio-client"
+
 
 def _run_mc(args: list[str]) -> subprocess.CompletedProcess:
     """
     Run a minio-client command and return the CompletedProcess.
     Raises on unexpected failures.
     """
-    cmd = ["minio-client"]
+    cmd = [_minio_client_binary()]
     if settings.storage_tls_skip_verify:
         cmd.append("--insecure")
     cmd += args

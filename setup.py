@@ -3,8 +3,11 @@ backend plugin for Ymerflow (nagelfluh.hooks entry points). See
 docs/plans/minikube-provisioning-plugin.md."""
 import json
 import os
+import platform
+import stat
 import subprocess
 import tempfile
+import urllib.request
 
 from setuptools import setup, find_packages
 from setuptools.command.build_py import build_py
@@ -12,6 +15,32 @@ from setuptools.command.build_py import build_py
 HERE = os.path.dirname(os.path.abspath(__file__))
 FRONTEND_SRC = os.path.join(HERE, "frontend")
 FRONTEND_DIST = os.path.join(HERE, "minikube_plugin", "frontend_dist")
+MC_BIN_DIR = os.path.join(HERE, "minikube_plugin", "bin")
+
+# minio-client (mc) is a standalone Go binary MinIO ships per-platform; there is no pip package for
+# it, and its admin/IAM API (user/policy management, used by minio_service.py) is not covered by the
+# `minio` Python SDK — hence the CLI. We download the matching build into this plugin's own package
+# data at install time, so the binary travels WITH the plugin instead of having to be baked into the
+# host's core backend image. minio_service.py calls it by that bundled path (with a PATH fallback).
+_MC_ARCH = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}
+
+
+def _download_minio_client():
+    system = platform.system().lower()          # 'linux' | 'darwin'
+    arch = _MC_ARCH.get(platform.machine().lower())
+    if system not in ("linux", "darwin") or arch is None:
+        raise RuntimeError(
+            f"no minio-client build for this platform ({platform.system()}/{platform.machine()}); "
+            "set NAGELFLUH_SKIP_MC_DOWNLOAD=1 to skip and provide `minio-client` on PATH instead."
+        )
+    dest = os.path.join(MC_BIN_DIR, "minio-client")
+    if os.path.exists(dest):
+        return  # already downloaded (idempotent — a big binary, don't re-fetch every rebuild)
+    url = f"https://dl.min.io/client/mc/release/{system}-{arch}/mc"
+    os.makedirs(MC_BIN_DIR, exist_ok=True)
+    print(f"Downloading minio-client from {url} ...")
+    urllib.request.urlretrieve(url, dest)
+    os.chmod(dest, os.stat(dest).st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
 
 
 def _build_frontend():
@@ -41,6 +70,8 @@ class BuildWithFrontend(build_py):
     def run(self):
         if os.environ.get("NAGELFLUH_SKIP_FRONTEND_BUILD") != "1":
             _build_frontend()
+        if os.environ.get("NAGELFLUH_SKIP_MC_DOWNLOAD") != "1":
+            _download_minio_client()
         super().run()
 
 
@@ -69,6 +100,8 @@ setup(
         # Shell files served/spliced by routes.py's setup-minikube-remote.sh endpoint (moved here
         # from the host's dev/ — they are wholly minikube-specific).
         'setup-minikube-remote.sh.in', 'provision-nagelfluh-jobs.sh',
+        # minio-client binary downloaded by _download_minio_client() at build time.
+        'bin/minio-client', 'bin/*',
     ]},
     include_package_data=True,
     entry_points={

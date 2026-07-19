@@ -6,4 +6,5 @@ dist/
 .venv/
 env/
 frontend_dist
+minikube_plugin/bin
 node_modules
