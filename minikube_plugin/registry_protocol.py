@@ -28,9 +28,11 @@ doesn't need it (a real managed registry with a CA-issued cert) simply never imp
 resembling this."""
 import base64
 import ipaddress
+import json
 import os
 import ssl
 import subprocess
+import tempfile
 import urllib.request
 import urllib.error
 import asyncio
@@ -43,7 +45,7 @@ from backend.services.registry_protocols import RegistryProtocolHandler
 from minikube_plugin.minikube_vm import ensure_minikube_running, data_dir
 from minikube_plugin.k8s_apply import (
     ensure_namespace, apply_secret, apply_config_map, apply_deployment, apply_service,
-    wait_deployment_available, run_k8s,
+    wait_deployment_available, run_k8s, delete_namespace,
 )
 
 DEFAULT_PORT = 30500
@@ -52,6 +54,11 @@ JOBS_NAMESPACE = "nagelfluh-jobs"
 
 # Pinned exactly like dev/images.env (kept in manual sync with it).
 REGISTRY_IMAGE = "registry:2.8.3"
+
+# google/go-containerregistry's crane, used by push_image() below — daemonless/rootless and takes
+# a per-invocation --insecure flag to accept this registry's self-signed cert, whereas trusting it
+# in the host dockerd's own TLS config is system-wide and disruptive (see push_image()'s docstring).
+CRANE_IMAGE = "gcr.io/go-containerregistry/crane:debug"
 
 
 def _host_port(config: dict) -> tuple:
@@ -241,6 +248,41 @@ class DockerV2ProtocolHandler(RegistryProtocolHandler):
             check=True,
         )
 
+    def push_image(self, local_image_ref: str, config: dict, repository: str, tag: str) -> str:
+        """`docker save` the locally-built image to a tarball, then push it via a throwaway
+        `crane` container with a per-invocation `--insecure` flag — moved verbatim from
+        `prod/runall-minikube.sh`'s `push_image()` bash function (see
+        docs/plans/generic-deployment-orchestration.md, Design decision 1). crane sidesteps
+        trusting this registry's self-signed cert in the host dockerd's own (system-wide)
+        TLS config, which would need `sudo` plus either an `insecure-registries` daemon restart
+        (disruptive: restarts every container on the host, including Minikube's own, since it runs
+        on the docker driver) or a manual CA drop into
+        `/etc/docker/certs.d/<host:port>/ca.crt`. Auth is a throwaway `~/.docker/config.json`-shaped
+        file (basic-auth entry, matching `configure_push_auth()`'s own credential) mounted
+        read-only into the container; the whole per-push workdir is a TemporaryDirectory, cleaned
+        up unconditionally."""
+        host, port = _host_port(config)
+        remote_ref = self.image_url(config, repository, tag)
+        user = config.get("user", "")
+        password = config.get("password", "")
+
+        with tempfile.TemporaryDirectory() as workdir:
+            auth_b64 = base64.b64encode(f"{user}:{password}".encode()).decode()
+            with open(os.path.join(workdir, "config.json"), "w") as f:
+                json.dump({"auths": {f"{host}:{port}": {"auth": auth_b64}}}, f)
+
+            tar_path = os.path.join(workdir, "image.tar")
+            subprocess.run(["docker", "save", local_image_ref, "-o", tar_path], check=True)
+            subprocess.run([
+                "docker", "run", "--rm", "--network", "host",
+                "-v", f"{workdir}:/work:ro",
+                "-e", "DOCKER_CONFIG=/work",
+                "--entrypoint", "crane", CRANE_IMAGE,
+                "push", "--insecure", "/work/image.tar", remote_ref,
+            ], check=True)
+
+        return remote_ref
+
     async def test_connection(self, config: dict) -> None:
         """Validate connectivity/credentials by hitting the registry's v2 API root with basic
         auth. The registry's cert is self-signed (Level A TLS — encrypt, skip server-identity
@@ -277,6 +319,11 @@ class DockerV2ProtocolHandler(RegistryProtocolHandler):
         TLS cert + bcrypt htpasswd credential, and apply the registry Deployment/Service — then
         return the enriched config `pull_credentials`/`image_url`/etc. already expect."""
         ensure_minikube_running(config)
+        # Pre-pull into minikube's Docker daemon before applying the Deployment, so its pod starts
+        # instantly instead of racing a pull against a startup timeout — moved from the deleted
+        # dev/prepull-images.sh/dev/images.env (see docs/plans/generic-deployment-orchestration.md,
+        # Phase 3): this protocol owns REGISTRY_IMAGE, so it's the one place that needs to know it.
+        subprocess.run(["minikube", "ssh", "--", "docker", "pull", REGISTRY_IMAGE], check=True)
         user = os.environ.get("REGISTRY_USER", config.get("user") or "nagelfluh")
         password = os.environ.get("REGISTRY_PASSWORD", config.get("password") or "nagelfluh")
         host = config.get("host") or settings.registry_public_host
@@ -287,6 +334,17 @@ class DockerV2ProtocolHandler(RegistryProtocolHandler):
             )
         run_k8s(lambda: _bootstrap_async(user, password, host))
         return {**config, "user": user, "password": password, "host": host, "port": DEFAULT_PORT}
+
+    def teardown(self, config: dict) -> None:
+        """Delete the `registry` namespace bootstrap() created — which cascades to the registry
+        Deployment/Service/Secrets/ConfigMap inside it (see
+        docs/plans/generic-deployment-orchestration.md, Phase 7). The ExternalName Service this
+        bootstrap() also placed in the jobs namespace is left to the ClusterProvider's own
+        teardown() (which removes that whole namespace); the persisted self-signed cert under
+        NAGELFLUH_DATA_DIR is intentionally kept, exactly as it survives a `minikube delete`, so a
+        later re-bootstrap reuses it. Connects to the local Minikube via run_k8s (same as
+        bootstrap()); if Minikube isn't running there's nothing to tear down."""
+        run_k8s(lambda: delete_namespace(REGISTRY_NAMESPACE))
 
     def fetch_ca_pem(self, config: dict) -> str:
         """The registry's self-signed cert IS its own CA (Level A TLS — see

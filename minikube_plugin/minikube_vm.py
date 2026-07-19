@@ -48,13 +48,16 @@ def _run(args, **kwargs):
 
 
 def _chown_to_host_owner() -> None:
-    """The bootstrap container runs as root (needs root to reach the host's Docker socket — see
-    the module docstring), so anything `minikube start` writes into the bind-mounted ~/.minikube /
-    ~/.kube lands root-owned on the HOST too, breaking the invoking user's own `minikube`/`kubectl`
-    afterward (e.g. dev/prepull-images.sh, run host-side as that user, right after this bootstrap
-    step). HOST_UID/HOST_GID (set by prod/runall-minikube.sh / dev/runall.sh from `id -u`/`id -g`)
-    identify that user; chown the two directories back to them. A no-op when unset — e.g. dev mode,
-    where bootstrap already runs natively as the host user and never hits this in the first place."""
+    """Defensive fix-up for the case where bootstrap runs as root inside a container that
+    bind-mounts the host's ~/.minikube / ~/.kube: anything `minikube start` writes there would land
+    root-owned on the HOST, breaking the invoking user's own `minikube`/`kubectl` afterward. If
+    HOST_UID/HOST_GID are set (by whatever launched such a container, from `id -u`/`id -g`), chown
+    the two directories back to that user.
+
+    A no-op when unset — which is now the normal case: both dev/runall.sh and
+    prod/runall-production.sh run bootstrap natively as the host user (env/bin/python, not a
+    root container), so nothing here ever fires. Kept only so a hypothetical containerized,
+    root-mounted invocation still cleans up after itself."""
     host_uid = os.environ.get("HOST_UID")
     host_gid = os.environ.get("HOST_GID")
     if not host_uid or not host_gid:

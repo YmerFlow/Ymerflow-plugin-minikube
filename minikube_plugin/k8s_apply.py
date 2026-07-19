@@ -135,6 +135,30 @@ async def apply_persistent_volume_claim(namespace: str, pvc) -> None:
     )
 
 
+async def delete_namespace(name: str) -> None:
+    """Delete a namespace, tolerating "already gone" (HTTP 404). Deleting a namespace cascades to
+    every object in it (Deployment/Service/Secret/ConfigMap/PVC), so a bootstrap()'s teardown()
+    counterpart only needs this plus any cluster-scoped objects (e.g. a PersistentVolume) it
+    created outside the namespace. Idempotent, matching bootstrap()'s idempotency."""
+    core_api = client.CoreV1Api()
+    try:
+        await core_api.delete_namespace(name, _request_timeout=API_REQUEST_TIMEOUT_SECONDS)
+    except ApiException as e:
+        if e.status != 404:
+            raise
+
+
+async def delete_persistent_volume(name: str) -> None:
+    """Delete a cluster-scoped PersistentVolume, tolerating "already gone" (HTTP 404). PVs are not
+    namespaced, so deleting the owning namespace does not remove them."""
+    core_api = client.CoreV1Api()
+    try:
+        await core_api.delete_persistent_volume(name, _request_timeout=API_REQUEST_TIMEOUT_SECONDS)
+    except ApiException as e:
+        if e.status != 404:
+            raise
+
+
 async def wait_deployment_available(namespace: str, name: str, timeout_seconds: int = 300) -> None:
     apps_api = client.AppsV1Api()
     loop = asyncio.get_running_loop()

@@ -66,6 +66,9 @@ setup(
     cmdclass={'build_py': BuildWithFrontend},
     package_data={'minikube_plugin': [
         'frontend_dist/**/*', 'frontend_dist/*',
+        # Shell files served/spliced by routes.py's setup-minikube-remote.sh endpoint (moved here
+        # from the host's dev/ — they are wholly minikube-specific).
+        'setup-minikube-remote.sh.in', 'provision-nagelfluh-jobs.sh',
     ]},
     include_package_data=True,
     entry_points={
@@ -74,6 +77,7 @@ setup(
             'cluster_provider_handlers = minikube_plugin:cluster_provider_handlers',
             'storage_protocol_handlers = minikube_plugin:storage_protocol_handlers',
             'registry_protocol_handlers = minikube_plugin:registry_protocol_handlers',
+            'register_routers          = minikube_plugin:register_routers',
         ],
     },
 )

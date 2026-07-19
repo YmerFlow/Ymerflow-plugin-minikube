@@ -32,6 +32,7 @@ from minikube_plugin.minikube_vm import ensure_minikube_running, data_dir
 from minikube_plugin.k8s_apply import (
     ensure_namespace, apply_secret, apply_deployment, apply_service,
     apply_persistent_volume, apply_persistent_volume_claim, wait_deployment_available, run_k8s,
+    delete_namespace, delete_persistent_volume,
 )
 
 # Pinned exactly like dev/images.env (kept in manual sync with it — see that file's header
@@ -238,8 +239,30 @@ class MinioProtocolHandler(StorageProtocolHandler):
         admin credentials (the MinIO server's root account), in the same shape
         provision()/admin_credentials() already expect from `backend.config`."""
         ensure_minikube_running(config)
+        # Pre-pull into minikube's Docker daemon before applying the Deployment, so its pod starts
+        # instantly instead of racing a pull against a startup timeout — moved from the deleted
+        # dev/prepull-images.sh/dev/images.env (see docs/plans/generic-deployment-orchestration.md,
+        # Phase 3): this protocol owns MINIO_IMAGE, so it's the one place that needs to know it.
+        subprocess.run(["minikube", "ssh", "--", "docker", "pull", MINIO_IMAGE], check=True)
         root_user = os.environ.get("MINIO_ROOT_USER", config.get("admin_access_key") or settings.minio_root_user)
         root_password = os.environ.get(
             "MINIO_ROOT_PASSWORD", config.get("admin_secret_key") or settings.minio_root_password)
         run_k8s(lambda: _bootstrap_async(root_user, root_password))
         return {**config, "admin_access_key": root_user, "admin_secret_key": root_password}
+
+    def teardown(self, config: dict) -> None:
+        """Delete the `minio` namespace bootstrap() created — cascading to the MinIO Deployment/
+        Service/Secret/PVC inside it — plus the cluster-scoped `nagelfluh-minio` PersistentVolume,
+        which isn't namespaced and so wouldn't go with the namespace (see
+        docs/plans/generic-deployment-orchestration.md, Phase 7). The ExternalName Service this
+        bootstrap() placed in the jobs namespace is left to the ClusterProvider's own teardown()
+        (which removes that whole namespace); the persisted self-signed cert under
+        NAGELFLUH_DATA_DIR is intentionally kept, exactly as it survives a `minikube delete`. NOTE:
+        deleting the PV drops its host_path data — a full teardown of the object store, matching
+        the intent of cleanup-all.sh; a re-bootstrap starts with empty buckets. Connects to the
+        local Minikube via run_k8s (same as bootstrap()); if Minikube isn't running there's nothing
+        to tear down."""
+        async def _teardown_async() -> None:
+            await delete_namespace(MINIO_NAMESPACE)
+            await delete_persistent_volume("nagelfluh-minio")
+        run_k8s(_teardown_async)
