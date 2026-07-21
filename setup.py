@@ -102,6 +102,9 @@ setup(
         'setup-minikube-remote.sh.in', 'provision-nagelfluh-jobs.sh',
         # minio-client binary downloaded by _download_minio_client() at build time.
         'bin/minio-client', 'bin/*',
+        # Postgres hostPath PersistentVolume applied by MinikubeClusterProvider.bootstrap() — see
+        # docs/plans/done/postgres-pv-per-cluster-provider.md.
+        'postgres-pv.yaml',
     ]},
     include_package_data=True,
     entry_points={

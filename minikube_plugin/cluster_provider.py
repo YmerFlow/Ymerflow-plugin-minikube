@@ -27,9 +27,19 @@ from backend.services.cluster_providers.nodeport_app_deployment import NodePortA
 from backend.services.cluster_job_provisioning import teardown_cluster_job_ready
 
 from minikube_plugin.minikube_vm import ensure_minikube_running
-from minikube_plugin.k8s_apply import ensure_namespace, run_k8s
+from minikube_plugin.k8s_apply import (
+    ensure_namespace, apply_persistent_volume, delete_persistent_volume, run_k8s,
+)
 
 _DEFAULT_JOBS_NAMESPACE = "nagelfluh-jobs"
+
+_POSTGRES_PV_NAME = "nagelfluh-postgres"
+_POSTGRES_PV_YAML = os.path.join(os.path.dirname(__file__), "postgres-pv.yaml")
+
+
+def _load_postgres_pv() -> dict:
+    with open(_POSTGRES_PV_YAML) as f:
+        return yaml.safe_load(f)
 
 # path-based kubeconfig field -> its inline-data equivalent, per the kubeconfig v1 schema.
 _CERT_PATH_KEYS = {
@@ -87,19 +97,25 @@ class MinikubeClusterProvider(NodePortAppDeploymentMixin, KubeconfigClusterProvi
         """Start/resize the host's own Minikube (idempotent — see minikube_vm.py), make sure the
         job-execution namespace exists (Kueue/RBAC readiness itself is out of scope here — that's
         core's provider-agnostic `ensure_cluster_job_ready()`, called once by the seed migration
-        that consumes this bootstrap()'s output), and return a real kubeconfig read back from the
-        local `~/.kube/config` minikube itself just wrote — mirroring GkeClusterProvider.bootstrap
-        returning a live credential instead of a passthrough."""
+        that consumes this bootstrap()'s output), apply the static hostPath Postgres
+        PersistentVolume (moved here from the host repo's k8s/storage/persistent-volumes.yaml —
+        see docs/plans/done/postgres-pv-per-cluster-provider.md), and return a real kubeconfig read back
+        from the local `~/.kube/config` minikube itself just wrote — mirroring
+        GkeClusterProvider.bootstrap returning a live credential instead of a passthrough."""
         ensure_minikube_running(provider_config)
         run_k8s(lambda: ensure_namespace(_DEFAULT_JOBS_NAMESPACE))
+        run_k8s(lambda: apply_persistent_volume(_load_postgres_pv()))
         return {"kubeconfig": _local_kubeconfig()}
 
     def teardown(self, provider_config: dict) -> None:
         """Delete the jobs namespace + Kueue clusterqueue/resourceflavor via the shared,
         provider-agnostic `teardown_cluster_job_ready()` (moved here from the deleted
-        `dev/cleanup-minikube.sh`). Per Design decision 6 this deliberately does NOT run `minikube
-        stop`/`minikube delete` — VM destruction stays a manual, explicit operation; only the
-        k8s-level resources this provider's `bootstrap()` applied are removed.
+        `dev/cleanup-minikube.sh`), plus the cluster-scoped Postgres PersistentVolume
+        `bootstrap()` applies (not namespaced, so it doesn't go with the jobs namespace deletion —
+        same treatment storage_protocol.py's MinioProtocolHandler.teardown() gives the MinIO PV).
+        Per Design decision 6 this deliberately does NOT run `minikube stop`/`minikube delete` — VM
+        destruction stays a manual, explicit operation; only the k8s-level resources this
+        provider's `bootstrap()` applied are removed.
 
         Connects via the local kubeconfig minikube already wrote (same path `bootstrap()` reads
         back), not `provider_config` — a teardown run may follow a `minikube delete`/recreate where
@@ -109,3 +125,4 @@ class MinikubeClusterProvider(NodePortAppDeploymentMixin, KubeconfigClusterProvi
         the VM already."""
         k8s_client = self.connect({"kubeconfig": _local_kubeconfig()}, _DEFAULT_JOBS_NAMESPACE)
         asyncio.run(teardown_cluster_job_ready(k8s_client, _DEFAULT_JOBS_NAMESPACE))
+        run_k8s(lambda: delete_persistent_volume(_POSTGRES_PV_NAME))

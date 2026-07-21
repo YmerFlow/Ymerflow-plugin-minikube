@@ -121,8 +121,12 @@ async def apply_service(namespace: str, service) -> None:
 
 
 async def apply_persistent_volume(pv) -> None:
+    """`pv` may be a `client.V1PersistentVolume` model instance (storage_protocol.py's MinIO PV)
+    or a plain dict from `yaml.safe_load()` (cluster_provider.py's Postgres PV) — the
+    kubernetes_asyncio client serializes either just fine, but `.metadata.name` only works on the
+    model instance."""
     core_api = client.CoreV1Api()
-    name = pv.metadata.name
+    name = pv["metadata"]["name"] if isinstance(pv, dict) else pv.metadata.name
     await _create_or_patch(
         create=lambda: core_api.create_persistent_volume(
             pv, _request_timeout=API_REQUEST_TIMEOUT_SECONDS),

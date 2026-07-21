@@ -1,0 +1,24 @@
+# The Postgres PersistentVolume for a Minikube-hosted deployment. Applied by
+# MinikubeClusterProvider.bootstrap() (cluster_provider.py), which yaml.safe_load()s this file
+# as-is — no runtime substitution needed, unlike the GKE CSI equivalent. Moved here from the host
+# repo's k8s/storage/persistent-volumes.yaml — see docs/plans/done/postgres-pv-per-cluster-provider.md.
+#
+# claimRef pre-binds this PV to the StatefulSet's generated PVC regardless of apply ordering:
+# k8s/postgres/statefulset.yaml's volumeClaimTemplate sets storageClassName: "" so its
+# controller-generated data-postgres-0 PVC binds here instead of dynamically provisioning.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: nagelfluh-postgres
+spec:
+  capacity:
+    storage: 5Gi
+  accessModes:
+    - ReadWriteOnce
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef:
+    namespace: nagelfluh
+    name: data-postgres-0
+  hostPath:
+    path: /mnt/nagelfluh-data/postgres
