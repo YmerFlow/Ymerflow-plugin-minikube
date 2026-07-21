@@ -42,6 +42,31 @@ def data_dir() -> str:
     return os.environ.get("NAGELFLUH_DATA_DIR", DEFAULT_DATA_DIR)
 
 
+def host_public_ip() -> str:
+    """LAN IP other machines use to reach this host — same detection
+    prod/runall-production.sh uses for SERVER_URL/MINIKUBE_APISERVER_IPS (`hostname -I | awk
+    '{print $1}'`). socket.gethostbyname(socket.gethostname()) is unreliable here (commonly
+    resolves to 127.0.1.1 on Debian/Ubuntu via /etc/hosts). Used by the storage/registry axes'
+    bootstrap() to build human-facing URLs (e.g. MinioProtocolHandler's console_url) without each
+    reimplementing host-IP detection."""
+    return subprocess.run(
+        ["hostname", "-I"], check=True, capture_output=True, text=True,
+    ).stdout.split()[0]
+
+
+def exposed_host_port(node_port: int, expose_ports: str | None = None) -> int:
+    """Host port MINIKUBE_EXPOSE_PORTS maps the given NodePort to — the same `host[:node]` spec
+    parsing ensure_minikube_running() uses to build --ports= flags (bare specs map identity).
+    Lets a bootstrap() build a correct human-facing URL even if the operator remapped the
+    default host ports."""
+    expose_ports = expose_ports or os.environ.get("MINIKUBE_EXPOSE_PORTS", DEFAULT_EXPOSE_PORTS)
+    for spec in expose_ports.split():
+        host, _, node = spec.partition(":")
+        if int(node or host) == node_port:
+            return int(host)
+    return node_port
+
+
 def _run(args, **kwargs):
     logger.info("+ %s", " ".join(args))
     return subprocess.run(args, check=True, **kwargs)

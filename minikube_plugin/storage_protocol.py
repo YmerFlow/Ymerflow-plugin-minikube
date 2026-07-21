@@ -28,7 +28,9 @@ from kubernetes_asyncio import client
 from backend.config import settings
 from backend.services.storage_protocols import StorageProtocolHandler
 from minikube_plugin.minio_service import setup_project_storage, get_minio_client_for_backend
-from minikube_plugin.minikube_vm import ensure_minikube_running, data_dir
+from minikube_plugin.minikube_vm import (
+    ensure_minikube_running, data_dir, host_public_ip, exposed_host_port,
+)
 from minikube_plugin.k8s_apply import (
     ensure_namespace, apply_secret, apply_deployment, apply_service,
     apply_persistent_volume, apply_persistent_volume_claim, wait_deployment_available, run_k8s,
@@ -41,6 +43,9 @@ MINIO_IMAGE = "minio/minio:RELEASE.2025-09-07T16-13-09Z"
 
 MINIO_NAMESPACE = "minio"
 JOBS_NAMESPACE = "nagelfluh-jobs"
+
+# Matches the console NodePort on the Service applied by _bootstrap_async() below.
+CONSOLE_NODE_PORT = 30901
 
 
 def _pod_endpoint(endpoint: str) -> str:
@@ -171,7 +176,7 @@ async def _bootstrap_async(root_user: str, root_password: str) -> None:
             selector={"app": "minio"},
             ports=[
                 client.V1ServicePort(port=9000, target_port=9000, node_port=30900, name="api"),
-                client.V1ServicePort(port=9001, target_port=9001, node_port=30901, name="console"),
+                client.V1ServicePort(port=9001, target_port=9001, node_port=CONSOLE_NODE_PORT, name="console"),
             ],
         ),
     ))
@@ -237,7 +242,13 @@ class MinioProtocolHandler(StorageProtocolHandler):
         """Real provisioning: bring up the host's Minikube if needed, mint/reuse a self-signed
         TLS cert, and apply the MinIO Deployment/Service/PV/PVC — then return this backend's
         admin credentials (the MinIO server's root account), in the same shape
-        provision()/admin_credentials() already expect from `backend.config`."""
+        provision()/admin_credentials() already expect from `backend.config`.
+
+        `console_url` is extra, UI-facing info no interface method asks for — `bootstrap()`
+        returns a plain dict, so there's nothing stopping a handler from including whatever else
+        is useful alongside the fields other methods rely on. The caller (prod/runall-production.sh)
+        prints this config generically rather than special-casing "minio" to construct the URL
+        itself; a protocol with no such concept (e.g. GCS) just omits the key."""
         ensure_minikube_running(config)
         # Pre-pull into minikube's Docker daemon before applying the Deployment, so its pod starts
         # instantly instead of racing a pull against a startup timeout — moved from the deleted
@@ -248,7 +259,11 @@ class MinioProtocolHandler(StorageProtocolHandler):
         root_password = os.environ.get(
             "MINIO_ROOT_PASSWORD", config.get("admin_secret_key") or settings.minio_root_password)
         run_k8s(lambda: _bootstrap_async(root_user, root_password))
-        return {**config, "admin_access_key": root_user, "admin_secret_key": root_password}
+        console_url = f"https://{host_public_ip()}:{exposed_host_port(CONSOLE_NODE_PORT)}"
+        return {
+            **config, "admin_access_key": root_user, "admin_secret_key": root_password,
+            "console_url": console_url,
+        }
 
     def teardown(self, config: dict) -> None:
         """Delete the `minio` namespace bootstrap() created — cascading to the MinIO Deployment/
