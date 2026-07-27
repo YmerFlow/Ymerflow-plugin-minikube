@@ -18,3 +18,11 @@ export function apiFetch(path, options = {}) {
 export function apiBase() {
   return window.__nagelfluh_api ?? 'http://localhost:8000';
 }
+
+// apiBase() can be a relative path (e.g. "/api" in nginx-proxy prod mode) which is fine for
+// same-origin fetch() but useless in a copy-pasted shell command, which has no origin to resolve
+// against. Mirrors the host's own ABSOLUTE_API normalization in datamodel/api.js.
+export function apiBaseAbsolute() {
+  const base = apiBase();
+  return base.startsWith('http') ? base : `${window.location.protocol}//${window.location.host}${base}`;
+}

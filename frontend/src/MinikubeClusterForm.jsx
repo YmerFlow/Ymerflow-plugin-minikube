@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { apiFetch, apiBase } from './api';
+import { apiFetch, apiBaseAbsolute } from './api';
 import { generateUUID } from './uuid';
 
 const POLL_INTERVAL_MS = 3000;
@@ -21,6 +21,7 @@ const POLL_INTERVAL_MS = 3000;
 // mirrors plugins/ymerflow-gcp/frontend/src/GkeClusterForm.jsx exactly.
 export default function MinikubeClusterForm({ isEdit, existingCluster, onDiscovered }) {
   const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState(false);
   const [token] = useState(() => generateUUID());
   const [discovered, setDiscovered] = useState(false);
   const pollRef = useRef(null);
@@ -70,13 +71,45 @@ export default function MinikubeClusterForm({ isEdit, existingCluster, onDiscove
     );
   }
 
-  const command = `curl -fsSL ${apiBase()}/static/assets/setup-minikube-remote.sh | REGISTER_TOKEN=${token} bash`;
+  const command = `curl -fsSL ${apiBaseAbsolute()}/static/assets/setup-minikube-remote.sh | REGISTER_TOKEN=${token} bash`;
 
+  // navigator.clipboard is only present in secure contexts (HTTPS/localhost); accessing
+  // .writeText on it when absent throws synchronously rather than rejecting, so this can't rely
+  // on a bare .then/.catch — fall back to the legacy execCommand('copy') path via a hidden
+  // textarea, and only surface an error if that fails too.
   const handleCopy = () => {
-    navigator.clipboard.writeText(command).then(() => {
+    const onSuccess = () => {
+      setCopyError(false);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
-    });
+    };
+    const onFailure = () => {
+      setCopyError(true);
+      setTimeout(() => setCopyError(false), 3000);
+    };
+    const legacyCopy = () => {
+      const textarea = document.createElement('textarea');
+      textarea.value = command;
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.focus();
+      textarea.select();
+      let ok = false;
+      try {
+        ok = document.execCommand('copy');
+      } catch {
+        ok = false;
+      }
+      document.body.removeChild(textarea);
+      return ok;
+    };
+
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(command).then(onSuccess, () => (legacyCopy() ? onSuccess() : onFailure()));
+    } else {
+      legacyCopy() ? onSuccess() : onFailure();
+    }
   };
 
   return (
@@ -97,12 +130,15 @@ export default function MinikubeClusterForm({ isEdit, existingCluster, onDiscove
           type="button"
           className="btn btn-sm btn-outline-secondary"
           onClick={handleCopy}
-          title={copied ? 'Copied!' : 'Copy'}
-          aria-label={copied ? 'Copied!' : 'Copy'}
+          title={copied ? 'Copied!' : copyError ? 'Copy failed' : 'Copy'}
+          aria-label={copied ? 'Copied!' : copyError ? 'Copy failed' : 'Copy'}
         >
-          <i className={`fa ${copied ? 'fa-check' : 'fa-copy'}`}></i>
+          <i className={`fa ${copied ? 'fa-check' : copyError ? 'fa-exclamation-triangle' : 'fa-copy'}`}></i>
         </button>
       </div>
+      {copyError && (
+        <p className="text-danger small mb-2">Copy failed — select the command text above manually.</p>
+      )}
       {discovered ? (
         <p className="text-success small mb-0">
           ✓ Configuration received. Fill in the fields below and click Save to activate.
