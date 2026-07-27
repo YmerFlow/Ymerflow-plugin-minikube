@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { apiFetch, apiBase } from './api';
+import { generateUUID } from './uuid';
 
 const POLL_INTERVAL_MS = 3000;
 
@@ -20,7 +21,7 @@ const POLL_INTERVAL_MS = 3000;
 // mirrors plugins/ymerflow-gcp/frontend/src/GkeClusterForm.jsx exactly.
 export default function MinikubeClusterForm({ isEdit, existingCluster, onDiscovered }) {
   const [copied, setCopied] = useState(false);
-  const [token] = useState(() => crypto.randomUUID());
+  const [token] = useState(() => generateUUID());
   const [discovered, setDiscovered] = useState(false);
   const pollRef = useRef(null);
   const onDiscoveredRef = useRef(onDiscovered);

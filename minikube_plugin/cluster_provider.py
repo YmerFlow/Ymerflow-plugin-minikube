@@ -102,7 +102,13 @@ class MinikubeClusterProvider(NodePortAppDeploymentMixin, KubeconfigClusterProvi
         see docs/plans/done/postgres-pv-per-cluster-provider.md), and return a real kubeconfig read back
         from the local `~/.kube/config` minikube itself just wrote — mirroring
         GkeClusterProvider.bootstrap returning a live credential instead of a passthrough."""
-        ensure_minikube_running(provider_config)
+        # require_insecure_registries=False: the cluster axis has no opinion on which registry
+        # protocol is active — that requirement belongs to docker-v2's OWN registry-protocol
+        # bootstrap() (registry_protocol.py), which already requests it itself when docker-v2 is
+        # the active protocol. Requiring it here too meant every deploy force-restarted this VM
+        # whenever a different registry protocol (e.g. gar) was active, since it never configures
+        # insecure-registries and never will.
+        ensure_minikube_running(provider_config, require_insecure_registries=False)
         run_k8s(lambda: ensure_namespace(_DEFAULT_JOBS_NAMESPACE))
         run_k8s(lambda: apply_persistent_volume(_load_postgres_pv()))
         return {"kubeconfig": _local_kubeconfig()}

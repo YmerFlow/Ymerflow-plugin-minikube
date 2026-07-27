@@ -249,7 +249,14 @@ class MinioProtocolHandler(StorageProtocolHandler):
         is useful alongside the fields other methods rely on. The caller (prod/runall-production.sh)
         prints this config generically rather than special-casing "minio" to construct the URL
         itself; a protocol with no such concept (e.g. GCS) just omits the key."""
-        ensure_minikube_running(config)
+        # require_insecure_registries=False: MinIO is an object-storage server, not a container
+        # registry — it has no use for Minikube's Docker daemon trusting insecure-registry CIDRs.
+        # That requirement is docker-v2's own registry-protocol bootstrap()'s concern (which
+        # already requests it itself when docker-v2 is the active registry protocol); requiring it
+        # here too would force-restart this VM on every deploy whenever a different registry
+        # protocol (e.g. gar) was active, exactly like the same bug fixed in
+        # MinikubeClusterProvider.bootstrap() (cluster_provider.py).
+        ensure_minikube_running(config, require_insecure_registries=False)
         # Pre-pull into minikube's Docker daemon before applying the Deployment, so its pod starts
         # instantly instead of racing a pull against a startup timeout — moved from the deleted
         # dev/prepull-images.sh/dev/images.env (see docs/plans/generic-deployment-orchestration.md,

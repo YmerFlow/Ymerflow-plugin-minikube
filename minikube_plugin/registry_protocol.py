@@ -223,9 +223,12 @@ async def _bootstrap_async(user: str, password: str, host: str) -> None:
 
 
 class DockerV2ProtocolHandler(RegistryProtocolHandler):
-    def image_url(self, config: dict, repository: str, tag: str) -> str:
+    def image_prefix(self, config: dict) -> str:
         host, port = _host_port(config)
-        return f"{host}:{port}/{repository}:{tag}"
+        return f"{host}:{port}"
+
+    def image_url(self, config: dict, repository: str, tag: str) -> str:
+        return f"{self.image_prefix(config)}/{repository}:{tag}"
 
     async def pull_credentials(self, config: dict) -> dict:
         # Static htpasswd credential — never expires (expires_at=None means "reuse the

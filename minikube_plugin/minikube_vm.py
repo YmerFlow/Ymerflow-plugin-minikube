@@ -126,16 +126,27 @@ def _profile_config_value(key: str, default: int = 0) -> int:
         return default
 
 
-def ensure_minikube_running(config: dict | None = None) -> None:
-    """Idempotently ensure the host's local Minikube VM is running, configured for the insecure-
-    registry CIDRs the self-hosted registry needs, with the required ports published and
-    NAGELFLUH_DATA_DIR bind-mounted. A no-op once the VM is already up in the desired shape.
+def ensure_minikube_running(config: dict | None = None, require_insecure_registries: bool = True) -> None:
+    """Idempotently ensure the host's local Minikube VM is running, with the required ports
+    published and NAGELFLUH_DATA_DIR bind-mounted. A no-op once the VM is already up in the
+    desired shape.
 
     Env-var driven (MINIKUBE_CPUS/MINIKUBE_MEMORY/... — same names config.env.example already
     documents), mirroring the deleted dev/setup-minikube.sh exactly rather than inventing a new
     JSON config shape for what was always a flat set of env-var knobs; `config` (this cluster's
     provider_config / CLUSTER_CONFIG_JSON) is honored as a fallback default for each knob so an
     explicit override still works if ever set that way.
+
+    require_insecure_registries: whether the caller actually needs Minikube's Docker daemon
+    configured to trust the insecure-registry CIDRs a self-hosted registry (docker-v2) needs —
+    that need is docker-v2-specific, not a property of running on Minikube at all (a managed,
+    real-TLS-cert registry like GAR needs none of this). Callers that DO need it (docker-v2's own
+    registry-protocol bootstrap()) default to True, unchanged. MinikubeClusterProvider.bootstrap()
+    (the cluster axis) passes False: it has no opinion on the registry axis's protocol, and
+    forcing a `minikube stop`/restart here on every deploy just because insecure-registries
+    happens not to be configured — even when the active registry (e.g. gar) never needed it —
+    was pure unnecessary churn (this has happened — a minikube+gar mixed deployment was restarted
+    on every single `nagelfluh-bootstrap-provision` run for no reason).
 
     Design decision 4 (docs/plans/minikube-provisioning-plugin.md): growing the disk size requires
     `minikube delete` (destroys all VM-local state — Postgres/MinIO/registry data survives via the
@@ -162,7 +173,7 @@ def ensure_minikube_running(config: dict | None = None) -> None:
 
     if _minikube_status_running():
         logger.info("Minikube is running, checking configuration...")
-        if not _has_insecure_registries():
+        if require_insecure_registries and not _has_insecure_registries():
             logger.info("Minikube is not configured for insecure registries — stopping to reconfigure")
             _run(["minikube", "stop"])
             needs_restart = True
