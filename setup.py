@@ -11,6 +11,7 @@ import urllib.request
 
 from setuptools import setup, find_packages
 from setuptools.command.build_py import build_py
+from setuptools.command.editable_wheel import editable_wheel
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FRONTEND_SRC = os.path.join(HERE, "frontend")
@@ -66,12 +67,22 @@ def _build_frontend():
     build_frontend(npm_name, npm_version, FRONTEND_DIST, npm_source_dir=src_dir)
 
 
+def _prebuild():
+    if os.environ.get("NAGELFLUH_SKIP_FRONTEND_BUILD") != "1":
+        _build_frontend()
+    if os.environ.get("NAGELFLUH_SKIP_MC_DOWNLOAD") != "1":
+        _download_minio_client()
+
+
 class BuildWithFrontend(build_py):
     def run(self):
-        if os.environ.get("NAGELFLUH_SKIP_FRONTEND_BUILD") != "1":
-            _build_frontend()
-        if os.environ.get("NAGELFLUH_SKIP_MC_DOWNLOAD") != "1":
-            _download_minio_client()
+        _prebuild()
+        super().run()
+
+
+class EditableWithFrontend(editable_wheel):
+    def run(self):
+        _prebuild()
         super().run()
 
 
@@ -94,7 +105,7 @@ setup(
         # pyproject.toml's [build-system].requires so build-isolated installs can import it. The
         # running server never imports it (the frontend is built once, at install time).
     ],
-    cmdclass={'build_py': BuildWithFrontend},
+    cmdclass={'build_py': BuildWithFrontend, 'editable_wheel': EditableWithFrontend},
     package_data={'minikube_plugin': [
         'frontend_dist/**/*', 'frontend_dist/*',
         # Shell files served/spliced by routes.py's setup-minikube-remote.sh endpoint (moved here
