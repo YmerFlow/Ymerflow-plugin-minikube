@@ -41,6 +41,19 @@ mc --insecure admin policy attach myminio consoleAdmin --user myadminuser`}</pre
           onChange={e => onChange({ ...value, admin_secret_key: e.target.value })}
         />
       </div>
+      <div className="mb-3">
+        <label className="form-label">Public Endpoint (optional)</label>
+        <input
+          className="form-control"
+          value={value.public_endpoint || ''}
+          onChange={e => onChange({ ...value, public_endpoint: e.target.value })}
+        />
+        <div className="form-text">
+          Address MinIO is reachable at from anywhere — including job pods on any cluster and the
+          backend process itself. Leave blank to use the default endpoint rewriting behavior for a
+          single local cluster.
+        </div>
+      </div>
     </>
   );
 }

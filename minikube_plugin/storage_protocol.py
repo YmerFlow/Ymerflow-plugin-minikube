@@ -222,7 +222,13 @@ class MinioProtocolHandler(StorageProtocolHandler):
         return f"s3://{backend.bucket_prefix}{project.id}"
 
     def fsspec_kwargs(self, backend, credentials, for_pod: bool = False) -> dict:
-        endpoint = _pod_endpoint(backend.endpoint) if for_pod else backend.endpoint
+        public_endpoint = backend.config.get("public_endpoint")
+        if public_endpoint:
+            endpoint = public_endpoint
+        elif for_pod:
+            endpoint = _pod_endpoint(backend.endpoint)
+        else:
+            endpoint = backend.endpoint
         client_kwargs = {"endpoint_url": endpoint}
         if settings.storage_tls_skip_verify:
             client_kwargs["verify"] = False
