@@ -75,6 +75,35 @@ unconditionally, not a fallback for "the other" cluster.
    later moving off the MinIO cluster (e.g. a remote/managed deployment), since it no longer
    depends on `backend.endpoint` being reachable from wherever the backend process runs.
 
+3. **`config.env` support for the default install, via the existing `STORAGE_CONFIG_JSON`
+   mechanism — confirmed by reading the code, no new plumbing needed.** `config.env` already has a
+   generic `STORAGE_PROTOCOL`/`STORAGE_CONFIG_JSON` pair (per `docs/plans/registry-backend-hooks.md`
+   Design decision 6/7) that `nagelfluh-bootstrap-provision` reads and hands to
+   `MinioProtocolHandler.bootstrap(config)`. `bootstrap()` already does `{**config,
+   "admin_access_key": ..., "admin_secret_key": ..., "console_url": ...}` — so a `public_endpoint`
+   key placed in `STORAGE_CONFIG_JSON` passes straight through untouched, no MinIO-specific code
+   change required for this to work. That enriched config is what migration `9623bab8493d`
+   (`backend/alembic/versions/9623bab8493d_generic_seed_default_storage_backend.py`) writes into
+   the default `StorageBackend.config` row.
+   - **Caveat, confirmed by reading that migration:** it runs once per database, via normal
+     Alembic tracking — it only takes effect on a **fresh install** (first-ever
+     `nagelfluh-migrate`). On an **existing** install, changing `STORAGE_CONFIG_JSON` in
+     `config.env` and redeploying does **not** retroactively update the already-seeded row — the
+     exact same caveat `config.env.example` already documents for `MINIO_ROOT_USER`/
+     `MINIO_ROOT_PASSWORD`. Updating `public_endpoint` on an existing install means using the
+     Admin > Storage panel field Phase 1 adds — `config.env` is a fresh-install convenience, not a
+     live source of truth.
+   - Documentation lives in **this plugin's own repo**, not the host `Ymerflow` repo. Sibling
+     plugins (`plugins/ymerflow-gcp`, `plugins/ymerflow-azure`) each ship their own
+     `config.env.example` — a *reference-only* file (config.env is a single file at the host repo
+     root; these aren't read directly) documenting just the `STORAGE_CONFIG_JSON`/etc. lines
+     relevant to that plugin, meant to be copied into the host's real `config.env`. This plugin
+     (`ymerflow-minikube`) has no such file yet, since minikube's defaults are already inlined
+     directly into the host's own `config.env.example` (it's the built-in default, unlike
+     gcp/azure). Rather than duplicating that whole block, Phase 1 adds a small, scoped
+     `plugins/ymerflow-minikube/config.env.example` containing just the `public_endpoint` addition
+     — see Phase 1 below.
+
 ## Phases
 
 ### Phase 1 — `MinioProtocolHandler` only (this plugin; no host-repo changes)
@@ -90,6 +119,13 @@ unconditionally, not a fallback for "the other" cluster.
 - `MinioStorageForm.jsx`: add the one new field (`public_endpoint`) as a plain labeled input, same
   pattern as `admin_access_key`/`admin_secret_key`. Empty/absent means "not configured, use today's
   behavior."
+- New file `plugins/ymerflow-minikube/config.env.example` (this repo, not host `Ymerflow`):
+  following the reference-only pattern `ymerflow-gcp`/`ymerflow-azure` already use, document the
+  `STORAGE_CONFIG_JSON={"public_endpoint": "https://minio.example.com:9000"}` override — noting it
+  only seeds a **fresh** install (Design decision 3's caveat) and pointing to the Admin > Storage
+  panel field (above) for updating an existing one. Scoped to just this addition, not a full mirror
+  of everything the host's own `config.env.example` already documents inline for the built-in
+  minikube/minio/docker-v2 stack.
 - No change to `bootstrap()`'s MinIO Deployment/Service/PV.
 
 ### Phase 2 — Verify
