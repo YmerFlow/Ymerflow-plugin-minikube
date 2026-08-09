@@ -1,7 +1,7 @@
 """MinIO protocol handler.
 
 `provision()`/`test_connection()` are genuinely per-backend-parametrized: they read
-`backend.endpoint`/`backend.bucket_prefix`/`backend.config` (the MinIO admin credentials for
+`backend.bucket_prefix`/`backend.config` (the MinIO endpoint and admin credentials for
 *that specific endpoint*) instead of global `settings` — see docs/plans/storage-admin-ui.md
 Design decisions. Every MinIO backend, including the original bootstrap row, goes through this
 identical path; there is no "the default row still reads settings" carve-out.
@@ -198,9 +198,11 @@ async def _bootstrap_async(root_user: str, root_password: str) -> None:
 
 
 class MinioProtocolHandler(StorageProtocolHandler):
+    SECRET_CONFIG_KEYS = frozenset({"admin_access_key", "admin_secret_key"})
+
     def provision(self, project, backend) -> dict:
         return setup_project_storage(
-            project.id, backend.endpoint, backend.bucket_prefix,
+            project.id, backend.config["endpoint"], backend.bucket_prefix,
             backend.config["admin_access_key"], backend.config["admin_secret_key"],
         )
 
@@ -212,7 +214,7 @@ class MinioProtocolHandler(StorageProtocolHandler):
 
     async def test_connection(self, backend) -> None:
         client_ = get_minio_client_for_backend(
-            backend.endpoint, backend.config["admin_access_key"], backend.config["admin_secret_key"]
+            backend.config["endpoint"], backend.config["admin_access_key"], backend.config["admin_secret_key"]
         )
         await asyncio.to_thread(lambda: list(client_.list_buckets()))
 
@@ -226,9 +228,9 @@ class MinioProtocolHandler(StorageProtocolHandler):
         if public_endpoint:
             endpoint = public_endpoint
         elif for_pod:
-            endpoint = _pod_endpoint(backend.endpoint)
+            endpoint = _pod_endpoint(backend.config["endpoint"])
         else:
-            endpoint = backend.endpoint
+            endpoint = backend.config["endpoint"]
         client_kwargs = {"endpoint_url": endpoint}
         if settings.storage_tls_skip_verify:
             client_kwargs["verify"] = False

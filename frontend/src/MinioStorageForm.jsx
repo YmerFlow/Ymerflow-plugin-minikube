@@ -25,6 +25,14 @@ mc --insecure admin policy attach myminio consoleAdmin --user myadminuser`}</pre
         </div>
       </div>
       <div className="mb-3">
+        <label className="form-label">Endpoint</label>
+        <input
+          className="form-control"
+          value={value.endpoint || ''}
+          onChange={e => onChange({ ...value, endpoint: e.target.value })}
+        />
+      </div>
+      <div className="mb-3">
         <label className="form-label">Admin Access Key</label>
         <input
           className="form-control"
