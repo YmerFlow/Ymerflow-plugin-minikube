@@ -110,7 +110,7 @@ setup(
         'frontend_dist/**/*', 'frontend_dist/*',
         # Shell files served/spliced by routes.py's setup-minikube-remote.sh endpoint (moved here
         # from the host's dev/ — they are wholly minikube-specific).
-        'setup-minikube-remote.sh.in', 'provision-nagelfluh-jobs.sh',
+        'setup-minikube-remote.sh.in', 'provision-ymerflow-jobs.sh',
         # minio-client binary downloaded by _download_minio_client() at build time.
         'bin/minio-client', 'bin/*',
         # Postgres hostPath PersistentVolume applied by MinikubeClusterProvider.bootstrap() — see

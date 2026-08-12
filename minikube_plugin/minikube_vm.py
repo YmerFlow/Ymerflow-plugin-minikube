@@ -4,15 +4,15 @@ This is shared, idempotent infrastructure any of the three bootstrap() hooks in 
 (`MinikubeClusterProvider`, `MinioProtocolHandler`, `DockerV2ProtocolHandler`) can call to make
 sure the host's local Minikube VM is up before doing their own K8s-API work — `bootstrap()` for
 the storage/registry axes needs a reachable K8s API just as much as the cluster axis does, and
-`nagelfluh-bootstrap-provision` (backend/bin/nagelfluh-bootstrap-provision) does not guarantee
+`yf-bootstrap-provision` (backend/bin/yf-bootstrap-provision) does not guarantee
 which axis's bootstrap() runs first. Making `ensure_minikube_running()` idempotent and callable
 from all three means correctness doesn't depend on that ordering: whichever axis's bootstrap()
 happens to run first brings the VM up for the other two, and every later call is a fast no-op
 (same "check-before-act" idempotency every bootstrap() in this codebase already relies on).
 
-Runs from inside the `nagelfluh-backend:prod` bootstrap container (`docker run`, see
+Runs from inside the `ymerflow-backend:prod` bootstrap container (`docker run`, see
 prod/runall-minikube.sh / dev/runall.sh Step 4d/5b), which is started with the host's Docker
-socket, `~/.minikube`, `~/.kube`, and `NAGELFLUH_DATA_DIR` bind-mounted, and `--network host` (so
+socket, `~/.minikube`, `~/.kube`, and `YMERFLOW_DATA_DIR` bind-mounted, and `--network host` (so
 `minikube start`'s docker driver controls the host's real Docker daemon, its state persists on the
 host across bootstrap runs, and the resulting kubeconfig's `127.0.0.1:<port>` server address is
 actually reachable from inside the container) — see Design decision 2 in
@@ -30,16 +30,16 @@ DEFAULT_MEMORY = 16384
 DEFAULT_DISK_SIZE = 30000
 DEFAULT_EXPOSE_PORTS = "30080 30500 9000:30900 9001:30901"
 DEFAULT_LISTEN_ADDRESS = "0.0.0.0"
-DEFAULT_DATA_DIR = os.path.expanduser("~/.nagelfluh/data")
+DEFAULT_DATA_DIR = os.path.expanduser("~/.ymerflow/data")
 
 _PROFILE_CONFIG_PATH = os.path.expanduser("~/.minikube/profiles/minikube/config.json")
 
 
 def data_dir() -> str:
-    """NAGELFLUH_DATA_DIR as seen INSIDE the bootstrap container — bind-mounted at the same path
+    """YMERFLOW_DATA_DIR as seen INSIDE the bootstrap container — bind-mounted at the same path
     it has on the host (Design decision 2), so this is also the right base for the storage/
     registry axes' own persisted TLS certs."""
-    return os.environ.get("NAGELFLUH_DATA_DIR", DEFAULT_DATA_DIR)
+    return os.environ.get("YMERFLOW_DATA_DIR", DEFAULT_DATA_DIR)
 
 
 def host_public_ip() -> str:
@@ -128,7 +128,7 @@ def _profile_config_value(key: str, default: int = 0) -> int:
 
 def ensure_minikube_running(config: dict | None = None, require_insecure_registries: bool = True) -> None:
     """Idempotently ensure the host's local Minikube VM is running, with the required ports
-    published and NAGELFLUH_DATA_DIR bind-mounted. A no-op once the VM is already up in the
+    published and YMERFLOW_DATA_DIR bind-mounted. A no-op once the VM is already up in the
     desired shape.
 
     Env-var driven (MINIKUBE_CPUS/MINIKUBE_MEMORY/... — same names config.env.example already
@@ -146,11 +146,11 @@ def ensure_minikube_running(config: dict | None = None, require_insecure_registr
     forcing a `minikube stop`/restart here on every deploy just because insecure-registries
     happens not to be configured — even when the active registry (e.g. gar) never needed it —
     was pure unnecessary churn (this has happened — a minikube+gar mixed deployment was restarted
-    on every single `nagelfluh-bootstrap-provision` run for no reason).
+    on every single `yf-bootstrap-provision` run for no reason).
 
     Design decision 4 (docs/plans/minikube-provisioning-plugin.md): growing the disk size requires
     `minikube delete` (destroys all VM-local state — Postgres/MinIO/registry data survives via the
-    NAGELFLUH_DATA_DIR host bind-mount, but every image must be rebuilt/re-pulled). Rather than an
+    YMERFLOW_DATA_DIR host bind-mount, but every image must be rebuilt/re-pulled). Rather than an
     interactive CONFIRM prompt (no TTY inside the bootstrap container), this refuses and raises
     unless MINIKUBE_ALLOW_RECREATE=1 is set.
     """
@@ -183,7 +183,7 @@ def ensure_minikube_running(config: dict | None = None, require_insecure_registr
                 if not _host_port_published(host_port):
                     logger.info(
                         "Host port %s not published — recreating minikube "
-                        "(data preserved via the NAGELFLUH_DATA_DIR bind mount)", host_port)
+                        "(data preserved via the YMERFLOW_DATA_DIR bind mount)", host_port)
                     _run(["minikube", "delete"])
                     needs_restart = True
                     break
@@ -199,7 +199,7 @@ def ensure_minikube_running(config: dict | None = None, require_insecure_registr
                 raise RuntimeError(
                     f"Existing minikube disk size ({current_disk}MB) is smaller than required "
                     f"({disk_size}MB). Growing it requires `minikube delete` + recreate — "
-                    f"Postgres/MinIO/registry data survives via the NAGELFLUH_DATA_DIR host bind-"
+                    f"Postgres/MinIO/registry data survives via the YMERFLOW_DATA_DIR host bind-"
                     f"mount, but every image must be rebuilt/re-pulled. Re-run bootstrap with "
                     f"MINIKUBE_ALLOW_RECREATE=1 to allow this."
                 )
@@ -222,7 +222,7 @@ def ensure_minikube_running(config: dict | None = None, require_insecure_registr
         _run([
             "minikube", "start",
             f"--cpus={cpus}", f"--memory={memory}", f"--disk-size={disk_size}",
-            "--mount", f"--mount-string={target_data_dir}:/mnt/nagelfluh-data",
+            "--mount", f"--mount-string={target_data_dir}:/mnt/ymerflow-data",
             "--insecure-registry=10.0.0.0/8",
             "--insecure-registry=192.168.0.0/16",
             "--insecure-registry=172.16.0.0/12",
@@ -236,6 +236,6 @@ def ensure_minikube_running(config: dict | None = None, require_insecure_registr
 
     if _minikube_status_running():
         _run(["minikube", "ssh", "--", "sudo", "mkdir", "-p",
-              "/mnt/nagelfluh-data/postgres", "/mnt/nagelfluh-data/minio"])
+              "/mnt/ymerflow-data/postgres", "/mnt/ymerflow-data/minio"])
 
     _chown_to_host_owner()

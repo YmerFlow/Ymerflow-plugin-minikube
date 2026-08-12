@@ -51,7 +51,7 @@ from minikube_plugin.k8s_apply import (
 
 DEFAULT_PORT = 30500
 REGISTRY_NAMESPACE = "registry"
-JOBS_NAMESPACE = "nagelfluh-jobs"
+JOBS_NAMESPACE = "ymerflow-jobs"
 
 # Pinned exactly like dev/images.env (kept in manual sync with it).
 REGISTRY_IMAGE = "registry:2.8.3"
@@ -79,7 +79,7 @@ def _minikube_ip() -> str:
 
 
 def _ensure_self_signed_cert(cert_dir: str, host: str) -> tuple[str, str]:
-    """Reuses a persisted cert if one already exists under NAGELFLUH_DATA_DIR (survives
+    """Reuses a persisted cert if one already exists under YMERFLOW_DATA_DIR (survives
     `minikube delete`), otherwise mints a new one — same openssl invocation as the deleted
     dev/setup-registry.sh, plus `host` (REGISTRY_PUBLIC_HOST/config['host']) in the SAN list.
     Level A TLS means clients skip server-identity verification when *connecting through code
@@ -130,7 +130,7 @@ storage:
     enabled: true
 auth:
   htpasswd:
-    realm: nagelfluh-registry
+    realm: ymerflow-registry
     path: /auth/htpasswd
 http:
   addr: :5000
@@ -179,7 +179,7 @@ async def _bootstrap_async(user: str, password: str, host: str) -> None:
                     image=REGISTRY_IMAGE,
                     image_pull_policy="IfNotPresent",
                     ports=[client.V1ContainerPort(container_port=5000, name="http")],
-                    env=[client.V1EnvVar(name="REGISTRY_HTTP_SECRET", value="nagelfluh-registry-secret")],
+                    env=[client.V1EnvVar(name="REGISTRY_HTTP_SECRET", value="ymerflow-registry-secret")],
                     volume_mounts=[
                         client.V1VolumeMount(name="config", mount_path="/etc/docker/registry", read_only=True),
                         client.V1VolumeMount(name="registry-storage", mount_path="/var/lib/registry"),
@@ -278,7 +278,7 @@ class DockerV2ProtocolHandler(RegistryProtocolHandler):
             tar_path = os.path.join(workdir, "image.tar")
             # stdout redirected to stderr: crane push prints the digest-qualified ref it
             # pushed to stdout, which would otherwise leak onto the same stdout stream
-            # nagelfluh-build-and-push uses to print the resolved (tag-based) image ref,
+            # yf-build-and-push uses to print the resolved (tag-based) image ref,
             # corrupting it into a two-line "digest-ref\ntag-ref" string that then gets
             # persisted verbatim as Environment.docker_image and rejected by Kubernetes
             # as an invalid image reference.
@@ -334,8 +334,8 @@ class DockerV2ProtocolHandler(RegistryProtocolHandler):
         # dev/prepull-images.sh/dev/images.env (see docs/plans/generic-deployment-orchestration.md,
         # Phase 3): this protocol owns REGISTRY_IMAGE, so it's the one place that needs to know it.
         subprocess.run(["minikube", "ssh", "--", "docker", "pull", REGISTRY_IMAGE], check=True)
-        user = os.environ.get("REGISTRY_USER", config.get("user") or "nagelfluh")
-        password = os.environ.get("REGISTRY_PASSWORD", config.get("password") or "nagelfluh")
+        user = os.environ.get("REGISTRY_USER", config.get("user") or "ymerflow")
+        password = os.environ.get("REGISTRY_PASSWORD", config.get("password") or "ymerflow")
         host = config.get("host") or settings.registry_public_host
         if not host:
             raise ValueError(
@@ -351,7 +351,7 @@ class DockerV2ProtocolHandler(RegistryProtocolHandler):
         docs/plans/generic-deployment-orchestration.md, Phase 7). The ExternalName Service this
         bootstrap() also placed in the jobs namespace is left to the ClusterProvider's own
         teardown() (which removes that whole namespace); the persisted self-signed cert under
-        NAGELFLUH_DATA_DIR is intentionally kept, exactly as it survives a `minikube delete`, so a
+        YMERFLOW_DATA_DIR is intentionally kept, exactly as it survives a `minikube delete`, so a
         later re-bootstrap reuses it. Connects to the local Minikube via run_k8s (same as
         bootstrap()); if Minikube isn't running there's nothing to tear down."""
         run_k8s(lambda: delete_namespace(REGISTRY_NAMESPACE))

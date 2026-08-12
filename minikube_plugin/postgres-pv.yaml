@@ -9,7 +9,7 @@
 apiVersion: v1
 kind: PersistentVolume
 metadata:
-  name: nagelfluh-postgres
+  name: ymerflow-postgres
 spec:
   capacity:
     storage: 5Gi
@@ -18,7 +18,7 @@ spec:
   persistentVolumeReclaimPolicy: Retain
   storageClassName: ""
   claimRef:
-    namespace: nagelfluh
+    namespace: ymerflow
     name: data-postgres-0
   hostPath:
-    path: /mnt/nagelfluh-data/postgres
+    path: /mnt/ymerflow-data/postgres

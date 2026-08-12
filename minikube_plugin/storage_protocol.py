@@ -42,7 +42,7 @@ from minikube_plugin.k8s_apply import (
 MINIO_IMAGE = "minio/minio:RELEASE.2025-09-07T16-13-09Z"
 
 MINIO_NAMESPACE = "minio"
-JOBS_NAMESPACE = "nagelfluh-jobs"
+JOBS_NAMESPACE = "ymerflow-jobs"
 
 # Matches the console NodePort on the Service applied by _bootstrap_async() below.
 CONSOLE_NODE_PORT = 30901
@@ -58,15 +58,15 @@ def _pod_endpoint(endpoint: str) -> str:
         return endpoint
     return endpoint.replace(
         "https://localhost:9000",
-        "https://minio-nagelfluh.nagelfluh-jobs.svc.cluster.local:9000",
+        "https://minio-ymerflow.ymerflow-jobs.svc.cluster.local:9000",
     ).replace(
         "http://localhost:9000",
-        "http://minio-nagelfluh.nagelfluh-jobs.svc.cluster.local:9000",
+        "http://minio-ymerflow.ymerflow-jobs.svc.cluster.local:9000",
     )
 
 
 def _ensure_self_signed_cert(cert_dir: str) -> tuple[str, str]:
-    """Reuses a persisted cert if one already exists under NAGELFLUH_DATA_DIR (survives
+    """Reuses a persisted cert if one already exists under YMERFLOW_DATA_DIR (survives
     `minikube delete`), otherwise mints a new one — same openssl invocation as the deleted
     dev/setup-minio.sh. Level A TLS (encrypt, skip server-identity verification), so SANs don't
     matter beyond being present."""
@@ -107,13 +107,13 @@ async def _bootstrap_async(root_user: str, root_password: str) -> None:
 
     await apply_persistent_volume(client.V1PersistentVolume(
         api_version="v1", kind="PersistentVolume",
-        metadata=client.V1ObjectMeta(name="nagelfluh-minio"),
+        metadata=client.V1ObjectMeta(name="ymerflow-minio"),
         spec=client.V1PersistentVolumeSpec(
             capacity={"storage": "10Gi"},
             access_modes=["ReadWriteOnce"],
             persistent_volume_reclaim_policy="Retain",
             storage_class_name="",
-            host_path=client.V1HostPathVolumeSource(path="/mnt/nagelfluh-data/minio"),
+            host_path=client.V1HostPathVolumeSource(path="/mnt/ymerflow-data/minio"),
         ),
     ))
     await apply_persistent_volume_claim(MINIO_NAMESPACE, client.V1PersistentVolumeClaim(
@@ -123,7 +123,7 @@ async def _bootstrap_async(root_user: str, root_password: str) -> None:
             access_modes=["ReadWriteOnce"],
             resources=client.V1VolumeResourceRequirements(requests={"storage": "10Gi"}),
             storage_class_name="",
-            volume_name="nagelfluh-minio",
+            volume_name="ymerflow-minio",
         ),
     ))
 
@@ -186,7 +186,7 @@ async def _bootstrap_async(root_user: str, root_password: str) -> None:
     # dev/setup-minio.sh applied.
     await apply_service(JOBS_NAMESPACE, client.V1Service(
         api_version="v1", kind="Service",
-        metadata=client.V1ObjectMeta(name="minio-nagelfluh", namespace=JOBS_NAMESPACE),
+        metadata=client.V1ObjectMeta(name="minio-ymerflow", namespace=JOBS_NAMESPACE),
         spec=client.V1ServiceSpec(
             type="ExternalName",
             external_name=f"minio.{MINIO_NAMESPACE}.svc.cluster.local",
@@ -282,17 +282,17 @@ class MinioProtocolHandler(StorageProtocolHandler):
 
     def teardown(self, config: dict) -> None:
         """Delete the `minio` namespace bootstrap() created — cascading to the MinIO Deployment/
-        Service/Secret/PVC inside it — plus the cluster-scoped `nagelfluh-minio` PersistentVolume,
+        Service/Secret/PVC inside it — plus the cluster-scoped `ymerflow-minio` PersistentVolume,
         which isn't namespaced and so wouldn't go with the namespace (see
         docs/plans/generic-deployment-orchestration.md, Phase 7). The ExternalName Service this
         bootstrap() placed in the jobs namespace is left to the ClusterProvider's own teardown()
         (which removes that whole namespace); the persisted self-signed cert under
-        NAGELFLUH_DATA_DIR is intentionally kept, exactly as it survives a `minikube delete`. NOTE:
+        YMERFLOW_DATA_DIR is intentionally kept, exactly as it survives a `minikube delete`. NOTE:
         deleting the PV drops its host_path data — a full teardown of the object store, matching
         the intent of cleanup-all.sh; a re-bootstrap starts with empty buckets. Connects to the
         local Minikube via run_k8s (same as bootstrap()); if Minikube isn't running there's nothing
         to tear down."""
         async def _teardown_async() -> None:
             await delete_namespace(MINIO_NAMESPACE)
-            await delete_persistent_volume("nagelfluh-minio")
+            await delete_persistent_volume("ymerflow-minio")
         run_k8s(_teardown_async)

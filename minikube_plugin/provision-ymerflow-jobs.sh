@@ -1,5 +1,5 @@
 #!/bin/bash
-# Namespace-creation-only provisioning helper for a minikube-based Nagelfluh job cluster.
+# Namespace-creation-only provisioning helper for a minikube-based YmerFlow job cluster.
 #
 # Historically this also installed the Kueue operator (CRDs/controller/webhook, with readiness
 # waits), computed and applied Kueue quotas, and applied the backend-jobs RBAC. All of that has
@@ -25,22 +25,22 @@
 # Phase 3) rather than provisioned once here as a fixed-name Secret.
 #
 # Deliberately self-contained (no `kubectl apply -f <repo-relative-path>`) so it can be sourced
-# standalone on a remote host that has no Nagelfluh git checkout at all — see
+# standalone on a remote host that has no YmerFlow git checkout at all — see
 # docs/plans/done/remote-cluster-provisioning-and-registry.md Phase 2/3. (For the remote path,
 # Kueue/RBAC/quota readiness comes from register-callback's ensure_cluster_job_ready() call, once
 # the admin runs the generated setup command and it calls back — this shell function only ever
 # creates the namespace there too.)
 #
-# This file only DEFINES provision_nagelfluh_jobs() when sourced; it does nothing on its own.
+# This file only DEFINES provision_ymerflow_jobs() when sourced; it does nothing on its own.
 # Callers must `source` it and then invoke the function, with this env var already set:
-#   NAGELFLUH_JOBS_NAMESPACE (default nagelfluh-jobs) - must match the Cluster row's `namespace`
+#   YMERFLOW_JOBS_NAMESPACE (default ymerflow-jobs) - must match the Cluster row's `namespace`
 
-provision_nagelfluh_jobs() {
+provision_ymerflow_jobs() {
     set -e
 
-    local NAMESPACE="${NAGELFLUH_JOBS_NAMESPACE:-nagelfluh-jobs}"
+    local NAMESPACE="${YMERFLOW_JOBS_NAMESPACE:-ymerflow-jobs}"
 
-    echo "=== Provisioning Nagelfluh job prerequisites (namespace=${NAMESPACE}) ==="
+    echo "=== Provisioning YmerFlow job prerequisites (namespace=${NAMESPACE}) ==="
 
     echo "Creating namespace ${NAMESPACE}..."
     kubectl create namespace "${NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f -

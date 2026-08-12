@@ -16,7 +16,7 @@ backend, since it dispatches through `get_cluster_provider(cluster_type)` and is
 specific.
 
 The endpoint is publicly reachable and unauthenticated by design: it's fetched by a bare `curl`
-from whatever host the admin is registering, which has no Nagelfluh session/cookie at all. The
+from whatever host the admin is registering, which has no YmerFlow session/cookie at all. The
 single-use registration token (carried by the caller, not baked into this script) is what's
 actually secret — see docs/plans/done/remote-cluster-provisioning-and-registry.md Design decision 5.
 """
@@ -40,7 +40,7 @@ async def get_setup_minikube_remote_script():
     if not registry_host:
         raise HTTPException(status_code=500, detail="REGISTRY_PUBLIC_HOST is not configured")
 
-    registry_user, registry_password = "nagelfluh", "nagelfluh"
+    registry_user, registry_password = "ymerflow", "ymerflow"
     if settings.registry_auth:
         import base64
         decoded = base64.b64decode(settings.registry_auth).decode()
@@ -59,7 +59,7 @@ async def get_setup_minikube_remote_script():
 
     with open(os.path.join(_HERE, "setup-minikube-remote.sh.in")) as f:
         template = f.read()
-    with open(os.path.join(_HERE, "provision-nagelfluh-jobs.sh")) as f:
+    with open(os.path.join(_HERE, "provision-ymerflow-jobs.sh")) as f:
         provision_lib = f.read()
 
     script = (

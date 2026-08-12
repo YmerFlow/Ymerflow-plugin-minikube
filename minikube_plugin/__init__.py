@@ -12,7 +12,7 @@ MinIO server, and the in-cluster docker-v2 registry — out of core, per
 docs/plans/minikube-provisioning-plugin.md: real provisioning that used to live in
 `dev/setup-minikube.sh`/`dev/setup-minio.sh`/`dev/setup-registry.sh` (now deleted) is implemented
 here as each protocol/provider's `bootstrap()` hook, invoked by the host's
-`nagelfluh-bootstrap-provision` entry point exactly like `ymerflow-gcp`'s `gke`/`gcs`/`gar`
+`yf-bootstrap-provision` entry point exactly like `ymerflow-gcp`'s `gke`/`gcs`/`gar`
 `bootstrap()`s are. No new database models/migrations are needed — every method here operates on
 the host's existing `Cluster`/`StorageBackend`/`RegistryBackend` rows.
 

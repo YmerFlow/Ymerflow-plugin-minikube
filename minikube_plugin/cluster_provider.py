@@ -8,7 +8,7 @@ docs/plans/minikube-provisioning-plugin.md:
     minikube instance, registered via `MinikubeClusterForm.jsx` (this plugin's frontend bundle) +
     `POST /admin/clusters/register-callback` (core's `backend/routers/admin.py`, which only ever
     references the `cluster_type` value as a string — it needs no code change for this move).
-  - **Local/default** (new): `bootstrap()`, invoked by `nagelfluh-bootstrap-provision` when
+  - **Local/default** (new): `bootstrap()`, invoked by `yf-bootstrap-provision` when
     `CLUSTER_TYPE=minikube` — starts/resizes the host's own Minikube (via `minikube_vm.py`,
     idempotent) and returns a `provider_config` holding a real kubeconfig, mirroring
     `GkeClusterProvider.bootstrap()` returning `{"endpoint", "ca_cert", "sa_key"}`.
@@ -31,9 +31,9 @@ from minikube_plugin.k8s_apply import (
     ensure_namespace, apply_persistent_volume, delete_persistent_volume, run_k8s,
 )
 
-_DEFAULT_JOBS_NAMESPACE = "nagelfluh-jobs"
+_DEFAULT_JOBS_NAMESPACE = "ymerflow-jobs"
 
-_POSTGRES_PV_NAME = "nagelfluh-postgres"
+_POSTGRES_PV_NAME = "ymerflow-postgres"
 _POSTGRES_PV_YAML = os.path.join(os.path.dirname(__file__), "postgres-pv.yaml")
 
 
@@ -54,7 +54,7 @@ def _flatten_kubeconfig(parsed: dict) -> dict:
     as inline base64 data instead, mirroring `kubectl config view --flatten`. Minikube's own
     kubeconfig references these by path on the HOST filesystem (e.g. ~/.minikube/ca.crt) — fine
     for this bootstrap container, which has that same path bind-mounted, but this dict is also
-    stored as CLUSTER_CONFIG_JSON and read by the in-cluster nagelfluh-deploy-app Job, which has
+    stored as CLUSTER_CONFIG_JSON and read by the in-cluster yf-deploy-app Job, which has
     no access to the host filesystem at all. Must run here, before the paths go out of scope."""
     for section_key, entry_key in (("clusters", "cluster"), ("users", "user")):
         for entry in parsed.get(section_key) or []:
