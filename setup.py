@@ -1,5 +1,5 @@
 """ymerflow-minikube — 'minikube' cluster type + 'minio' storage type + 'docker-v2' registry type
-backend plugin for Ymerflow (nagelfluh.hooks entry points). See
+backend plugin for Ymerflow (ymerflow.hooks entry points). See
 docs/plans/minikube-provisioning-plugin.md."""
 import json
 import os
@@ -89,7 +89,7 @@ class EditableWithFrontend(editable_wheel):
 setup(
     name='ymerflow-plugin-minikube',
     version='0.1.0',
-    description="Minikube cluster type + MinIO storage type + docker-v2 registry type backend plugin for Ymerflow (nagelfluh.hooks entry points).",
+    description="Minikube cluster type + MinIO storage type + docker-v2 registry type backend plugin for Ymerflow (ymerflow.hooks entry points).",
     packages=find_packages(include=['minikube_plugin', 'minikube_plugin.*']),
     python_requires=">=3.9",
     install_requires=[
@@ -119,7 +119,7 @@ setup(
     ]},
     include_package_data=True,
     entry_points={
-        'nagelfluh.hooks': [
+        'ymerflow.hooks': [
             'frontend_bundles          = minikube_plugin:frontend_bundles',
             'cluster_provider_handlers = minikube_plugin:cluster_provider_handlers',
             'storage_protocol_handlers = minikube_plugin:storage_protocol_handlers',

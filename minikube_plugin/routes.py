@@ -1,4 +1,4 @@
-"""HTTP route(s) this plugin adds to the host backend, via the `register_routers` nagelfluh.hook.
+"""HTTP route(s) this plugin adds to the host backend, via the `register_routers` ymerflow.hook.
 
 The host calls `hooks.run.register_routers(app)` at startup (see the host's `backend/main.py`); this
 module's `register_routers(app)` mounts the plugin's own FastAPI router onto it, exactly the way the
@@ -80,7 +80,7 @@ async def get_setup_minikube_remote_script():
 
 
 def register_routers(app):
-    """nagelfluh.hooks `register_routers` implementation — mount this plugin's router. Called by the
+    """ymerflow.hooks `register_routers` implementation — mount this plugin's router. Called by the
     host's `backend/main.py` via `hooks.run.register_routers(app)`. No prefix, so the route's full
     path is exactly what it was when the host served it (`/static/assets/setup-minikube-remote.sh`),
     keeping the client-side curl command in MinikubeClusterForm.jsx unchanged."""

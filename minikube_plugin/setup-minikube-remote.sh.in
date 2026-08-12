@@ -3,7 +3,7 @@
 #
 # NOT meant to be run directly from this checkout — it's a TEMPLATE. This plugin's routes.py
 # (GET /static/assets/setup-minikube-remote.sh, registered on the host backend via the
-# register_routers nagelfluh.hook) renders it by substituting the __TOKEN__ placeholders below with
+# register_routers ymerflow.hook) renders it by substituting the __TOKEN__ placeholders below with
 # this deployment's live registry address/credentials/CA cert and splicing in the sibling
 # provision-nagelfluh-jobs.sh verbatim, then serves the result for the admin to pipe into a shell
 # on the target host:

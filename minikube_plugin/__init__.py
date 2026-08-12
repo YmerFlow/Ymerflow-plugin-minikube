@@ -1,9 +1,9 @@
 """ymerflow-minikube — a backend plugin for the Ymerflow host.
 
 It registers a `minikube` `Cluster.cluster_type`, a `minio` `StorageBackend.protocol`, and a
-`docker-v2` `RegistryBackend.protocol` through the `nagelfluh.hooks` `cluster_provider_handlers` /
+`docker-v2` `RegistryBackend.protocol` through the `ymerflow.hooks` `cluster_provider_handlers` /
 `storage_protocol_handlers` / `registry_protocol_handlers` entry points that the host backend
-discovers at runtime via ``importlib.metadata.entry_points(group='nagelfluh.hooks')`` (see
+discovers at runtime via ``importlib.metadata.entry_points(group='ymerflow.hooks')`` (see
 ``backend/hooks.py``) — exactly the same mechanism `plugins/ymerflow-gcp` uses for `gke`/`gcs`/
 `gar`.
 
@@ -18,7 +18,7 @@ the host's existing `Cluster`/`StorageBackend`/`RegistryBackend` rows.
 
 The one route this plugin adds — `GET /static/assets/setup-minikube-remote.sh`, the remote
 self-service minikube-cluster setup script — is registered through the `register_routers`
-nagelfluh.hook (see `routes.py`); it moved out of the host's `backend/routers/admin.py` because it
+ymerflow.hook (see `routes.py`); it moved out of the host's `backend/routers/admin.py` because it
 is wholly minikube-specific (see docs/plans/done/generic-deployment-orchestration.md). The generic
 half of that flow, the callback `POST /admin/clusters/register-callback`, stays in the host backend
 (it dispatches through `get_cluster_provider(cluster_type)` and is not minikube-specific).
