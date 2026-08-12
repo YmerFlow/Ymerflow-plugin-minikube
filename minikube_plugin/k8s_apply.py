@@ -15,20 +15,26 @@ from kubernetes_asyncio.client.exceptions import ApiException
 from backend.services.k8s_client import API_REQUEST_TIMEOUT_SECONDS
 
 # A cluster-installed admission webhook (e.g. Kueue's, which mutates every Deployment
-# create/update cluster-wide with failurePolicy: Fail) can be briefly unreachable — its pod
-# sandbox got recreated, it's still starting, etc. — causing the apiserver to reject an
-# otherwise-valid request with a 500. That's transient, not a real conflict, so retry a few
-# times before giving up rather than crashing bootstrap() over a few seconds of webhook downtime.
-WEBHOOK_RETRY_ATTEMPTS = 3
-WEBHOOK_RETRY_DELAY_SECONDS = 2
+# create/update cluster-wide with failurePolicy: Fail) can be unreachable for a while — its pod
+# sandbox got recreated (e.g. by a Minikube restart), it's still starting, etc. — causing the
+# apiserver to reject an otherwise-valid request with a 500. That's transient, not a real
+# conflict, so retry before giving up rather than crashing bootstrap() over webhook downtime.
+# 180s/3s mirrors backend/services/cluster_job_provisioning.py's KUEUE_CONTROLLER_POLL_TIMEOUT/
+# INTERVAL_SECONDS (that module's own kueue-controller-readiness wait) rather than a fresh guess —
+# a live cluster's Kueue pod has been observed taking minutes, not seconds, to become reachable
+# again after a Minikube restart (readiness probe still 404ing 10 minutes in).
+WEBHOOK_RETRY_TIMEOUT_SECONDS = 180
+WEBHOOK_RETRY_DELAY_SECONDS = 3
 
 
 async def _call_with_webhook_retry(call):
-    for attempt in range(1, WEBHOOK_RETRY_ATTEMPTS + 1):
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + WEBHOOK_RETRY_TIMEOUT_SECONDS
+    while True:
         try:
             return await call()
         except ApiException as e:
-            if e.status < 500 or attempt == WEBHOOK_RETRY_ATTEMPTS:
+            if e.status < 500 or loop.time() >= deadline:
                 raise
             await asyncio.sleep(WEBHOOK_RETRY_DELAY_SECONDS)
 
