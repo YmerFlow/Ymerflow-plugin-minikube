@@ -22,7 +22,7 @@ def _minio_client_binary() -> str:
     (bin/minio-client, downloaded by setup.py's _download_minio_client() at install time — so the
     binary travels with the plugin instead of being baked into the host's core backend image). Falls
     back to a bare `minio-client` looked up on PATH if the bundled copy isn't present (e.g. an
-    install run with NAGELFLUH_SKIP_MC_DOWNLOAD=1, where the plugin's own install-deps.sh put it on
+    install run with YMERFLOW_SKIP_MC_DOWNLOAD=1, where the plugin's own install-deps.sh put it on
     PATH instead)."""
     bundled = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin", "minio-client")
     return bundled if os.path.exists(bundled) else "minio-client"

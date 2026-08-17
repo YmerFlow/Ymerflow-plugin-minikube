@@ -32,7 +32,7 @@ def _download_minio_client():
     if system not in ("linux", "darwin") or arch is None:
         raise RuntimeError(
             f"no minio-client build for this platform ({platform.system()}/{platform.machine()}); "
-            "set NAGELFLUH_SKIP_MC_DOWNLOAD=1 to skip and provide `minio-client` on PATH instead."
+            "set YMERFLOW_SKIP_MC_DOWNLOAD=1 to skip and provide `minio-client` on PATH instead."
         )
     dest = os.path.join(MC_BIN_DIR, "minio-client")
     if os.path.exists(dest):
@@ -51,7 +51,7 @@ def _build_frontend():
         raise RuntimeError(
             "ymerflow_plugin_build is required to build this plugin's frontend. Install it first:\n"
             "  pip install 'git+https://github.com/SagebrushGeoTools/Ymerflow-plugin-sdk.git'\n"
-            "(or set NAGELFLUH_SKIP_FRONTEND_BUILD=1 for a metadata-only install)."
+            "(or set YMERFLOW_SKIP_FRONTEND_BUILD=1 for a metadata-only install)."
         ) from e
 
     with open(os.path.join(FRONTEND_SRC, "package.json")) as f:
@@ -68,9 +68,9 @@ def _build_frontend():
 
 
 def _prebuild():
-    if os.environ.get("NAGELFLUH_SKIP_FRONTEND_BUILD") != "1":
+    if os.environ.get("YMERFLOW_SKIP_FRONTEND_BUILD") != "1":
         _build_frontend()
-    if os.environ.get("NAGELFLUH_SKIP_MC_DOWNLOAD") != "1":
+    if os.environ.get("YMERFLOW_SKIP_MC_DOWNLOAD") != "1":
         _download_minio_client()
 
 
