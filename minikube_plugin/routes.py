@@ -27,7 +27,7 @@ from fastapi.responses import PlainTextResponse
 
 from backend.config import settings
 
-from minikube_plugin.registry_protocol import DockerV2ProtocolHandler, DEFAULT_PORT
+from minikube_plugin.registry_protocol import DockerV2ProtocolHandler
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -50,11 +50,12 @@ async def get_setup_minikube_remote_script():
     # docker-v2 handler to fetch whatever cert it presents live, rather than duplicating the
     # ssl.get_server_certificate() call the host used to carry.
     try:
-        ca_pem = DockerV2ProtocolHandler().fetch_ca_pem({"host": registry_host, "port": DEFAULT_PORT})
+        ca_pem = DockerV2ProtocolHandler().fetch_ca_pem(
+            {"host": registry_host, "port": settings.registry_public_port})
     except OSError as e:
         raise HTTPException(
             status_code=502,
-            detail=f"Could not reach registry at {registry_host}:{DEFAULT_PORT} to fetch its CA cert: {e}",
+            detail=f"Could not reach registry at {registry_host}:{settings.registry_public_port} to fetch its CA cert: {e}",
         )
 
     with open(os.path.join(_HERE, "setup-minikube-remote.sh.in")) as f:
