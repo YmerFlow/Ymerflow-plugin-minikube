@@ -48,23 +48,6 @@ JOBS_NAMESPACE = "ymerflow-jobs"
 CONSOLE_NODE_PORT = 30901
 
 
-def _pod_endpoint(endpoint: str) -> str:
-    """Translate a backend-facing MinIO endpoint (e.g. the dev host's `https://localhost:9000`,
-    reached via a port-forward / NodePort) to the in-cluster address a job pod must use. In prod
-    the ConfigMap already sets the in-cluster service name as the endpoint, so this is a no-op
-    there. This is the dev-convenience that used to live inline in job_orchestrator; it lives here
-    now so job_orchestrator never branches on protocol."""
-    if not endpoint:
-        return endpoint
-    return endpoint.replace(
-        "https://localhost:9000",
-        "https://minio-ymerflow.ymerflow-jobs.svc.cluster.local:9000",
-    ).replace(
-        "http://localhost:9000",
-        "http://minio-ymerflow.ymerflow-jobs.svc.cluster.local:9000",
-    )
-
-
 def _ensure_self_signed_cert(cert_dir: str) -> tuple[str, str]:
     """Reuses a persisted cert if one already exists under YMERFLOW_DATA_DIR (survives
     `minikube delete`), otherwise mints a new one — same openssl invocation as the deleted
@@ -223,15 +206,11 @@ class MinioProtocolHandler(StorageProtocolHandler):
         # identifier, not the URL scheme. One bucket per project — <bucket_prefix><project_id>.
         return f"s3://{backend.bucket_prefix}{project.id}"
 
-    def fsspec_kwargs(self, backend, credentials, for_pod: bool = False) -> dict:
-        public_endpoint = backend.config.get("public_endpoint")
-        if public_endpoint:
-            endpoint = public_endpoint
-        elif for_pod:
-            endpoint = _pod_endpoint(backend.config["endpoint"])
-        else:
-            endpoint = backend.config["endpoint"]
-        client_kwargs = {"endpoint_url": endpoint}
+    def fsspec_kwargs(self, backend, credentials) -> dict:
+        # One configured, externally-reachable endpoint, used identically from the backend host and
+        # from every cluster's job pods — no per-cluster rewriting (see
+        # docs/plans/done/storage-endpoint-single-public-address.md).
+        client_kwargs = {"endpoint_url": backend.config["endpoint"]}
         if settings.storage_tls_skip_verify:
             client_kwargs["verify"] = False
         return {
