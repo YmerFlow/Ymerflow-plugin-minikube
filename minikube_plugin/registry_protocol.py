@@ -66,7 +66,18 @@ def _host_port(config: dict) -> tuple:
     host = config.get("host")
     if not host:
         raise ValueError("docker-v2 registry config is missing 'host'")
-    port = config.get("port", DEFAULT_PORT)
+    port = config.get("port") or settings.registry_public_port
+    return host, port
+
+
+def _direct_host_port(config: dict) -> tuple:
+    """The DIRECT (bootstrap-only) node-IP:NodePort address the registry is actually served on —
+    used for every host-side push and for the bootstrap-only image pulls. See
+    docs/plans/registry-public-vs-direct-address.md."""
+    host = config.get("direct_host")
+    if not host:
+        raise ValueError("docker-v2 registry config is missing 'direct_host'")
+    port = config.get("direct_port") or settings.registry_direct_port
     return host, port
 
 
@@ -142,9 +153,11 @@ http:
 """
 
 
-async def _bootstrap_async(user: str, password: str, host: str) -> None:
+async def _bootstrap_async(user: str, password: str, direct_host: str) -> None:
     cert_dir = os.path.join(data_dir(), "certs", "registry")
-    cert_file, key_file = _ensure_self_signed_cert(cert_dir, host)
+    # The self-signed cert only needs to cover the DIRECT address it is actually served on at
+    # :30500 — the PUBLIC name (e.g. registry.<domain>) is served by the nginx edge's own cert.
+    cert_file, key_file = _ensure_self_signed_cert(cert_dir, direct_host)
     with open(cert_file, "rb") as f:
         cert_bytes = f.read()
     with open(key_file, "rb") as f:
@@ -230,6 +243,13 @@ class DockerV2ProtocolHandler(RegistryProtocolHandler):
     def image_url(self, config: dict, repository: str, tag: str) -> str:
         return f"{self.image_prefix(config)}/{repository}:{tag}"
 
+    def direct_image_prefix(self, config: dict) -> str:
+        host, port = _direct_host_port(config)
+        return f"{host}:{port}"
+
+    def direct_image_url(self, config: dict, repository: str, tag: str) -> str:
+        return f"{self.direct_image_prefix(config)}/{repository}:{tag}"
+
     async def pull_credentials(self, config: dict) -> dict:
         # Static htpasswd credential — never expires (expires_at=None means "reuse the
         # pod-launch-time value", see Design decision 4 in
@@ -244,7 +264,7 @@ class DockerV2ProtocolHandler(RegistryProtocolHandler):
         """`docker login host:port -u user --password-stdin` — preserves today's
         docker/build.sh behavior (see that file's `docker login "${REGISTRY_URL}" -u
         "${REGISTRY_USER}" --password-stdin` line)."""
-        host, port = _host_port(config)
+        host, port = _direct_host_port(config)
         password = config.get("password", "")
         subprocess.run(
             ["docker", "login", f"{host}:{port}", "-u", config.get("user", ""), "--password-stdin"],
@@ -265,8 +285,13 @@ class DockerV2ProtocolHandler(RegistryProtocolHandler):
         file (basic-auth entry, matching `configure_push_auth()`'s own credential) mounted
         read-only into the container; the whole per-push workdir is a TemporaryDirectory, cleaned
         up unconditionally."""
-        host, port = _host_port(config)
-        remote_ref = self.image_url(config, repository, tag)
+        # Push to the DIRECT address (self-signed node-IP:NodePort), but RETURN the PUBLIC ref:
+        # the pushed content is the SAME manifest/blobs in the SAME registry pod regardless of which
+        # ingress reached it, and the public ref is the canonical one persisted downstream (e.g.
+        # Environment.docker_image). See docs/plans/registry-public-vs-direct-address.md.
+        host, port = _direct_host_port(config)
+        remote_ref = self.direct_image_url(config, repository, tag)
+        return_ref = self.image_url(config, repository, tag)
         user = config.get("user", "")
         password = config.get("password", "")
 
@@ -291,7 +316,7 @@ class DockerV2ProtocolHandler(RegistryProtocolHandler):
                 "push", "--insecure", "/work/image.tar", remote_ref,
             ], stdout=sys.stderr, check=True)
 
-        return remote_ref
+        return return_ref
 
     async def test_connection(self, config: dict) -> None:
         """Validate connectivity/credentials by hitting the registry's v2 API root with basic
@@ -324,6 +349,32 @@ class DockerV2ProtocolHandler(RegistryProtocolHandler):
 
         await asyncio.to_thread(_do_request)
 
+    async def is_reachable(self, config: dict) -> bool:
+        """Whether the PUBLIC registry address answers its v2 API right now (any HTTP response —
+        including a 401 — counts as reachable; only a network/TLS failure counts as not-yet). Used
+        by app_deployment to gate applying the backend Deployment until the public pull address
+        (the nginx TLS edge) is live on a first boot. TLS verification is skipped so it works for
+        the self-signed direct address AND a real edge cert alike, and it keys on nothing
+        certbot-specific — external TLS termination passes immediately. See
+        docs/plans/registry-public-vs-direct-address.md."""
+        host, port = _host_port(config)
+        url = f"https://{host}:{port}/v2/"
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+
+        def _probe() -> bool:
+            try:
+                with urllib.request.urlopen(url, timeout=5, context=ctx) as resp:
+                    resp.read(0)
+                return True
+            except urllib.error.HTTPError:
+                return True
+            except (urllib.error.URLError, OSError):
+                return False
+
+        return await asyncio.to_thread(_probe)
+
     def bootstrap(self, config: dict) -> dict:
         """Real provisioning: bring up the host's Minikube if needed, mint/reuse a self-signed
         TLS cert + bcrypt htpasswd credential, and apply the registry Deployment/Service — then
@@ -336,14 +387,32 @@ class DockerV2ProtocolHandler(RegistryProtocolHandler):
         subprocess.run(["minikube", "ssh", "--", "docker", "pull", REGISTRY_IMAGE], check=True)
         user = os.environ.get("REGISTRY_USER", config.get("user") or "ymerflow")
         password = os.environ.get("REGISTRY_PASSWORD", config.get("password") or "ymerflow")
-        host = config.get("host") or settings.registry_public_host
-        if not host:
+        # Direct (bootstrap-only) address: the self-signed node-IP:NodePort the registry actually
+        # runs on — used for every host-side PUSH and for the bootstrap-only image pulls
+        # (frontend/nginx, the yf-deploy-app deployer Job, the migration/db-update Jobs) that happen
+        # BEFORE the public nginx TLS edge exists. The runall scripts default REGISTRY_DIRECT_HOST
+        # to the host's primary LAN IP (the value REGISTRY_PUBLIC_HOST historically used). See
+        # docs/plans/registry-public-vs-direct-address.md.
+        direct_host = (config.get("direct_host") or settings.registry_direct_host
+                       or settings.registry_public_host)
+        if not direct_host:
             raise ValueError(
-                "docker-v2 bootstrap needs a public host to address the registry by — set "
-                "REGISTRY_PUBLIC_HOST in config.env or 'host' in REGISTRY_CONFIG_JSON."
+                "docker-v2 bootstrap needs a direct node-IP:NodePort address to push/pull the "
+                "bootstrap-only images on — set REGISTRY_DIRECT_HOST in config.env (or "
+                "'direct_host' in REGISTRY_CONFIG_JSON). The runall scripts default it to the "
+                "host's primary LAN IP."
             )
-        run_k8s(lambda: _bootstrap_async(user, password, host))
-        return {**config, "user": user, "password": password, "host": host, "port": DEFAULT_PORT}
+        direct_port = config.get("direct_port") or settings.registry_direct_port
+        # Public (internet-facing) address for post-edge pulls (backend Deployment + runner /
+        # Environment.docker_image). Defaults to the DIRECT address when no public host is
+        # configured — then public == direct and the whole split is inert, byte-for-byte today's
+        # single-address behaviour (robustness requirement 1).
+        host = config.get("host") or settings.registry_public_host or direct_host
+        port = config.get("port") or settings.registry_public_port
+        run_k8s(lambda: _bootstrap_async(user, password, direct_host))
+        return {**config, "user": user, "password": password,
+                "host": host, "port": port,
+                "direct_host": direct_host, "direct_port": direct_port}
 
     def teardown(self, config: dict) -> None:
         """Delete the `registry` namespace bootstrap() created — which cascades to the registry
