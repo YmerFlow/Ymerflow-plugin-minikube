@@ -2,7 +2,15 @@ import React from 'react'
 import MinikubeClusterForm from './MinikubeClusterForm'
 import MinioStorageForm from './MinioStorageForm'
 
-if (typeof window !== 'undefined' && window.__ymerflow_registerHook) {
+// Registration lives in an exported init() the host calls on every plugin load (after
+// resetHooks()), so the hooks survive in-tab auth transitions rather than vanishing after the
+// first import. See docs/plans/done/plugin-init-function-registration.md.
+export function init() {
+  if (typeof window === 'undefined' || !window.__ymerflow_registerHook) {
+    console.error('[ymerflow-minikube-plugin] window.__ymerflow_registerHook not available')
+    return
+  }
+
   // selfServiceRegistration: true tells ClustersAdminPanel.jsx this type's Cluster row is created
   // by its own out-of-band flow (an external setup script's callback), not the generic
   // POST /admin/clusters — mirrors the backend ClusterProvider.self_service_registration flag.
@@ -15,6 +23,4 @@ if (typeof window !== 'undefined' && window.__ymerflow_registerHook) {
   window.__ymerflow_registerHook('storage_protocol_forms', () => [
     { type: 'minio', title: 'MinIO', Component: MinioStorageForm },
   ])
-} else {
-  console.error('[ymerflow-minikube-plugin] window.__ymerflow_registerHook not available')
 }
