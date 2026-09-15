@@ -37,9 +37,10 @@ from minikube_plugin.k8s_apply import (
     delete_namespace, delete_persistent_volume,
 )
 
-# Pinned exactly like dev/images.env (kept in manual sync with it — see that file's header
-# comment about cold `minikube delete` starts needing a pinned, already-mirrored tag).
-MINIO_IMAGE = "minio/minio:RELEASE.2025-09-07T16-13-09Z"
+# Pulled from quay.io/minio (MinIO's official public mirror) — Docker Hub's `minio/minio` repo no
+# longer allows anonymous pulls (mid-2025 policy change; even `:latest` returns "pull access
+# denied"), which broke cold `minikube ssh -- docker pull` bring-ups.
+MINIO_IMAGE = "quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z"
 
 MINIO_NAMESPACE = "minio"
 JOBS_NAMESPACE = "ymerflow-jobs"
