@@ -54,12 +54,16 @@ def run_k8s(coro_fn):
     minikube_vm.py's module docstring) — and return its result."""
     async def _wrapper():
         await k8s_config.load_kube_config()
-        return await coro_fn()
+        api_client = client.ApiClient()
+        try:
+            return await coro_fn(api_client)
+        finally:
+            await api_client.close()
     return asyncio.run(_wrapper())
 
 
-async def ensure_namespace(name: str) -> None:
-    core_api = client.CoreV1Api()
+async def ensure_namespace(api_client, name: str) -> None:
+    core_api = client.CoreV1Api(api_client)
     namespace = client.V1Namespace(metadata=client.V1ObjectMeta(name=name))
     await _create_or_patch(
         create=lambda: core_api.create_namespace(namespace, _request_timeout=API_REQUEST_TIMEOUT_SECONDS),
@@ -67,8 +71,8 @@ async def ensure_namespace(name: str) -> None:
     )
 
 
-async def apply_secret(namespace: str, name: str, *, string_data=None, data=None, secret_type=None) -> None:
-    core_api = client.CoreV1Api()
+async def apply_secret(api_client, namespace: str, name: str, *, string_data=None, data=None, secret_type=None) -> None:
+    core_api = client.CoreV1Api(api_client)
     secret = client.V1Secret(
         api_version="v1", kind="Secret",
         metadata=client.V1ObjectMeta(name=name, namespace=namespace),
@@ -82,8 +86,8 @@ async def apply_secret(namespace: str, name: str, *, string_data=None, data=None
     )
 
 
-async def apply_config_map(namespace: str, name: str, data: dict) -> None:
-    core_api = client.CoreV1Api()
+async def apply_config_map(api_client, namespace: str, name: str, data: dict) -> None:
+    core_api = client.CoreV1Api(api_client)
     config_map = client.V1ConfigMap(
         api_version="v1", kind="ConfigMap",
         metadata=client.V1ObjectMeta(name=name, namespace=namespace),
@@ -97,8 +101,8 @@ async def apply_config_map(namespace: str, name: str, data: dict) -> None:
     )
 
 
-async def apply_deployment(namespace: str, deployment) -> None:
-    apps_api = client.AppsV1Api()
+async def apply_deployment(api_client, namespace: str, deployment) -> None:
+    apps_api = client.AppsV1Api(api_client)
     name = deployment.metadata.name
     await _create_or_patch(
         create=lambda: apps_api.create_namespaced_deployment(
@@ -108,14 +112,14 @@ async def apply_deployment(namespace: str, deployment) -> None:
     )
 
 
-async def apply_service(namespace: str, service) -> None:
+async def apply_service(api_client, namespace: str, service) -> None:
     """A NodePort Service that already exists (e.g. the registry's, re-bootstrapped) re-creates
     as a 422 "provided port is already allocated" rather than the usual 409 "already exists" —
     the apiserver's port allocator validates nodePort availability before the name-uniqueness
     check ever runs, so it rejects a create attempt that collides with the Service's own
     already-assigned port. Treat 422 as a conflict too, so this still falls back to patch()
     instead of failing every idempotent re-run once the Service exists."""
-    core_api = client.CoreV1Api()
+    core_api = client.CoreV1Api(api_client)
     name = service.metadata.name
     await _create_or_patch(
         create=lambda: core_api.create_namespaced_service(
@@ -126,12 +130,12 @@ async def apply_service(namespace: str, service) -> None:
     )
 
 
-async def apply_persistent_volume(pv) -> None:
+async def apply_persistent_volume(api_client, pv) -> None:
     """`pv` may be a `client.V1PersistentVolume` model instance (storage_protocol.py's MinIO PV)
     or a plain dict from `yaml.safe_load()` (cluster_provider.py's Postgres PV) — the
     kubernetes_asyncio client serializes either just fine, but `.metadata.name` only works on the
     model instance."""
-    core_api = client.CoreV1Api()
+    core_api = client.CoreV1Api(api_client)
     name = pv["metadata"]["name"] if isinstance(pv, dict) else pv.metadata.name
     await _create_or_patch(
         create=lambda: core_api.create_persistent_volume(
@@ -141,8 +145,8 @@ async def apply_persistent_volume(pv) -> None:
     )
 
 
-async def apply_persistent_volume_claim(namespace: str, pvc) -> None:
-    core_api = client.CoreV1Api()
+async def apply_persistent_volume_claim(api_client, namespace: str, pvc) -> None:
+    core_api = client.CoreV1Api(api_client)
     name = pvc.metadata.name
     await _create_or_patch(
         create=lambda: core_api.create_namespaced_persistent_volume_claim(
@@ -152,12 +156,12 @@ async def apply_persistent_volume_claim(namespace: str, pvc) -> None:
     )
 
 
-async def delete_namespace(name: str) -> None:
+async def delete_namespace(api_client, name: str) -> None:
     """Delete a namespace, tolerating "already gone" (HTTP 404). Deleting a namespace cascades to
     every object in it (Deployment/Service/Secret/ConfigMap/PVC), so a bootstrap()'s teardown()
     counterpart only needs this plus any cluster-scoped objects (e.g. a PersistentVolume) it
     created outside the namespace. Idempotent, matching bootstrap()'s idempotency."""
-    core_api = client.CoreV1Api()
+    core_api = client.CoreV1Api(api_client)
     try:
         await core_api.delete_namespace(name, _request_timeout=API_REQUEST_TIMEOUT_SECONDS)
     except ApiException as e:
@@ -165,10 +169,10 @@ async def delete_namespace(name: str) -> None:
             raise
 
 
-async def delete_persistent_volume(name: str) -> None:
+async def delete_persistent_volume(api_client, name: str) -> None:
     """Delete a cluster-scoped PersistentVolume, tolerating "already gone" (HTTP 404). PVs are not
     namespaced, so deleting the owning namespace does not remove them."""
-    core_api = client.CoreV1Api()
+    core_api = client.CoreV1Api(api_client)
     try:
         await core_api.delete_persistent_volume(name, _request_timeout=API_REQUEST_TIMEOUT_SECONDS)
     except ApiException as e:
@@ -176,8 +180,8 @@ async def delete_persistent_volume(name: str) -> None:
             raise
 
 
-async def wait_deployment_available(namespace: str, name: str, timeout_seconds: int = 300) -> None:
-    apps_api = client.AppsV1Api()
+async def wait_deployment_available(api_client, namespace: str, name: str, timeout_seconds: int = 300) -> None:
+    apps_api = client.AppsV1Api(api_client)
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_seconds
     while True:

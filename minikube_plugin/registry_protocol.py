@@ -153,7 +153,7 @@ http:
 """
 
 
-async def _bootstrap_async(user: str, password: str, direct_host: str) -> None:
+async def _bootstrap_async(api_client, user: str, password: str, direct_host: str) -> None:
     cert_dir = os.path.join(data_dir(), "certs", "registry")
     # The self-signed cert only needs to cover the DIRECT address it is actually served on at
     # :30500 — the PUBLIC name (e.g. registry.<domain>) is served by the nginx edge's own cert.
@@ -163,21 +163,21 @@ async def _bootstrap_async(user: str, password: str, direct_host: str) -> None:
     with open(key_file, "rb") as f:
         key_bytes = f.read()
 
-    await ensure_namespace(REGISTRY_NAMESPACE)
-    await ensure_namespace(JOBS_NAMESPACE)
+    await ensure_namespace(api_client, REGISTRY_NAMESPACE)
+    await ensure_namespace(api_client, JOBS_NAMESPACE)
 
     await apply_secret(
-        REGISTRY_NAMESPACE, "registry-tls", secret_type="kubernetes.io/tls",
+        api_client, REGISTRY_NAMESPACE, "registry-tls", secret_type="kubernetes.io/tls",
         data={
             "tls.crt": base64.b64encode(cert_bytes).decode(),
             "tls.key": base64.b64encode(key_bytes).decode(),
         },
     )
     await apply_secret(
-        REGISTRY_NAMESPACE, "registry-htpasswd",
+        api_client, REGISTRY_NAMESPACE, "registry-htpasswd",
         string_data={"htpasswd": _bcrypt_htpasswd(user, password)},
     )
-    await apply_config_map(REGISTRY_NAMESPACE, "registry-config", {"config.yml": _REGISTRY_CONFIG_YML})
+    await apply_config_map(api_client, REGISTRY_NAMESPACE, "registry-config", {"config.yml": _REGISTRY_CONFIG_YML})
 
     deployment = client.V1Deployment(
         api_version="apps/v1", kind="Deployment",
@@ -211,9 +211,9 @@ async def _bootstrap_async(user: str, password: str, direct_host: str) -> None:
             ),
         ),
     )
-    await apply_deployment(REGISTRY_NAMESPACE, deployment)
+    await apply_deployment(api_client, REGISTRY_NAMESPACE, deployment)
 
-    await apply_service(REGISTRY_NAMESPACE, client.V1Service(
+    await apply_service(api_client, REGISTRY_NAMESPACE, client.V1Service(
         api_version="v1", kind="Service",
         metadata=client.V1ObjectMeta(name="registry", namespace=REGISTRY_NAMESPACE),
         spec=client.V1ServiceSpec(
@@ -222,7 +222,7 @@ async def _bootstrap_async(user: str, password: str, direct_host: str) -> None:
             ports=[client.V1ServicePort(port=5000, target_port=5000, node_port=DEFAULT_PORT, name="http")],
         ),
     ))
-    await apply_service(JOBS_NAMESPACE, client.V1Service(
+    await apply_service(api_client, JOBS_NAMESPACE, client.V1Service(
         api_version="v1", kind="Service",
         metadata=client.V1ObjectMeta(name="registry", namespace=JOBS_NAMESPACE),
         spec=client.V1ServiceSpec(
@@ -232,7 +232,7 @@ async def _bootstrap_async(user: str, password: str, direct_host: str) -> None:
         ),
     ))
 
-    await wait_deployment_available(REGISTRY_NAMESPACE, "registry", timeout_seconds=60)
+    await wait_deployment_available(api_client, REGISTRY_NAMESPACE, "registry", timeout_seconds=60)
 
 
 class DockerV2ProtocolHandler(RegistryProtocolHandler):
@@ -409,7 +409,7 @@ class DockerV2ProtocolHandler(RegistryProtocolHandler):
         # single-address behaviour (robustness requirement 1).
         host = config.get("host") or settings.registry_public_host or direct_host
         port = config.get("port") or settings.registry_public_port
-        run_k8s(lambda: _bootstrap_async(user, password, direct_host))
+        run_k8s(lambda api_client: _bootstrap_async(api_client, user, password, direct_host))
         return {**config, "user": user, "password": password,
                 "host": host, "port": port,
                 "direct_host": direct_host, "direct_port": direct_port}
@@ -423,7 +423,7 @@ class DockerV2ProtocolHandler(RegistryProtocolHandler):
         YMERFLOW_DATA_DIR is intentionally kept, exactly as it survives a `minikube delete`, so a
         later re-bootstrap reuses it. Connects to the local Minikube via run_k8s (same as
         bootstrap()); if Minikube isn't running there's nothing to tear down."""
-        run_k8s(lambda: delete_namespace(REGISTRY_NAMESPACE))
+        run_k8s(lambda api_client: delete_namespace(api_client, REGISTRY_NAMESPACE))
 
     def fetch_ca_pem(self, config: dict) -> str:
         """The registry's self-signed cert IS its own CA (Level A TLS — see

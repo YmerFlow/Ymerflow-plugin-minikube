@@ -70,7 +70,7 @@ def _ensure_self_signed_cert(cert_dir: str) -> tuple[str, str]:
     return cert_file, key_file
 
 
-async def _bootstrap_async(root_user: str, root_password: str) -> None:
+async def _bootstrap_async(api_client, root_user: str, root_password: str) -> None:
     cert_dir = os.path.join(data_dir(), "certs", "minio")
     cert_file, key_file = _ensure_self_signed_cert(cert_dir)
     with open(cert_file, "rb") as f:
@@ -78,18 +78,18 @@ async def _bootstrap_async(root_user: str, root_password: str) -> None:
     with open(key_file, "rb") as f:
         key_bytes = f.read()
 
-    await ensure_namespace(MINIO_NAMESPACE)
-    await ensure_namespace(JOBS_NAMESPACE)
+    await ensure_namespace(api_client, MINIO_NAMESPACE)
+    await ensure_namespace(api_client, JOBS_NAMESPACE)
 
     await apply_secret(
-        MINIO_NAMESPACE, "minio-tls", secret_type="kubernetes.io/tls",
+        api_client, MINIO_NAMESPACE, "minio-tls", secret_type="kubernetes.io/tls",
         data={
             "tls.crt": base64.b64encode(cert_bytes).decode(),
             "tls.key": base64.b64encode(key_bytes).decode(),
         },
     )
 
-    await apply_persistent_volume(client.V1PersistentVolume(
+    await apply_persistent_volume(api_client, client.V1PersistentVolume(
         api_version="v1", kind="PersistentVolume",
         metadata=client.V1ObjectMeta(name="ymerflow-minio"),
         spec=client.V1PersistentVolumeSpec(
@@ -100,7 +100,7 @@ async def _bootstrap_async(root_user: str, root_password: str) -> None:
             host_path=client.V1HostPathVolumeSource(path="/mnt/ymerflow-data/minio"),
         ),
     ))
-    await apply_persistent_volume_claim(MINIO_NAMESPACE, client.V1PersistentVolumeClaim(
+    await apply_persistent_volume_claim(api_client, MINIO_NAMESPACE, client.V1PersistentVolumeClaim(
         api_version="v1", kind="PersistentVolumeClaim",
         metadata=client.V1ObjectMeta(name="minio-pvc", namespace=MINIO_NAMESPACE),
         spec=client.V1PersistentVolumeClaimSpec(
@@ -150,9 +150,9 @@ async def _bootstrap_async(root_user: str, root_password: str) -> None:
             ),
         ),
     )
-    await apply_deployment(MINIO_NAMESPACE, deployment)
+    await apply_deployment(api_client, MINIO_NAMESPACE, deployment)
 
-    await apply_service(MINIO_NAMESPACE, client.V1Service(
+    await apply_service(api_client, MINIO_NAMESPACE, client.V1Service(
         api_version="v1", kind="Service",
         metadata=client.V1ObjectMeta(name="minio", namespace=MINIO_NAMESPACE),
         spec=client.V1ServiceSpec(
@@ -168,7 +168,7 @@ async def _bootstrap_async(root_user: str, root_password: str) -> None:
     # ExternalName Service in the jobs namespace, so job pods can reach MinIO by a stable name
     # regardless of which namespace it actually lives in — same shape the deleted
     # dev/setup-minio.sh applied.
-    await apply_service(JOBS_NAMESPACE, client.V1Service(
+    await apply_service(api_client, JOBS_NAMESPACE, client.V1Service(
         api_version="v1", kind="Service",
         metadata=client.V1ObjectMeta(name="minio-ymerflow", namespace=JOBS_NAMESPACE),
         spec=client.V1ServiceSpec(
@@ -178,7 +178,7 @@ async def _bootstrap_async(root_user: str, root_password: str) -> None:
         ),
     ))
 
-    await wait_deployment_available(MINIO_NAMESPACE, "minio")
+    await wait_deployment_available(api_client, MINIO_NAMESPACE, "minio")
 
 
 class MinioProtocolHandler(StorageProtocolHandler):
@@ -253,7 +253,7 @@ class MinioProtocolHandler(StorageProtocolHandler):
         root_user = os.environ.get("MINIO_ROOT_USER", config.get("admin_access_key") or settings.minio_root_user)
         root_password = os.environ.get(
             "MINIO_ROOT_PASSWORD", config.get("admin_secret_key") or settings.minio_root_password)
-        run_k8s(lambda: _bootstrap_async(root_user, root_password))
+        run_k8s(lambda api_client: _bootstrap_async(api_client, root_user, root_password))
         console_url = f"https://{host_public_ip()}:{exposed_host_port(CONSOLE_NODE_PORT)}"
         return {
             **config, "admin_access_key": root_user, "admin_secret_key": root_password,
@@ -272,7 +272,7 @@ class MinioProtocolHandler(StorageProtocolHandler):
         the intent of cleanup-all.sh; a re-bootstrap starts with empty buckets. Connects to the
         local Minikube via run_k8s (same as bootstrap()); if Minikube isn't running there's nothing
         to tear down."""
-        async def _teardown_async() -> None:
-            await delete_namespace(MINIO_NAMESPACE)
-            await delete_persistent_volume("ymerflow-minio")
+        async def _teardown_async(api_client) -> None:
+            await delete_namespace(api_client, MINIO_NAMESPACE)
+            await delete_persistent_volume(api_client, "ymerflow-minio")
         run_k8s(_teardown_async)

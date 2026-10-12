@@ -109,8 +109,8 @@ class MinikubeClusterProvider(NodePortAppDeploymentMixin, KubeconfigClusterProvi
         # whenever a different registry protocol (e.g. gar) was active, since it never configures
         # insecure-registries and never will.
         ensure_minikube_running(provider_config, require_insecure_registries=False)
-        run_k8s(lambda: ensure_namespace(_DEFAULT_JOBS_NAMESPACE))
-        run_k8s(lambda: apply_persistent_volume(_load_postgres_pv()))
+        run_k8s(lambda api_client: ensure_namespace(api_client, _DEFAULT_JOBS_NAMESPACE))
+        run_k8s(lambda api_client: apply_persistent_volume(api_client, _load_postgres_pv()))
         return {"kubeconfig": _local_kubeconfig()}
 
     def teardown(self, provider_config: dict) -> None:
@@ -131,4 +131,4 @@ class MinikubeClusterProvider(NodePortAppDeploymentMixin, KubeconfigClusterProvi
         the VM already."""
         k8s_client = self.connect({"kubeconfig": _local_kubeconfig()}, _DEFAULT_JOBS_NAMESPACE)
         asyncio.run(teardown_cluster_job_ready(k8s_client, _DEFAULT_JOBS_NAMESPACE))
-        run_k8s(lambda: delete_persistent_volume(_POSTGRES_PV_NAME))
+        run_k8s(lambda api_client: delete_persistent_volume(api_client, _POSTGRES_PV_NAME))
