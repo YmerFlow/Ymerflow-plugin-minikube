@@ -37,16 +37,36 @@ from minikube_plugin.k8s_apply import (
     delete_namespace, delete_persistent_volume,
 )
 
-# Pulled from quay.io/minio (MinIO's official public mirror) — Docker Hub's `minio/minio` repo no
-# longer allows anonymous pulls (mid-2025 policy change; even `:latest` returns "pull access
-# denied"), which broke cold `minikube ssh -- docker pull` bring-ups.
-MINIO_IMAGE = "quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z"
+# Built from source by _ensure_minio_image() from our fork (YmerFlow/minio), NOT pulled from any
+# public registry: MinIO archived minio/minio and gated anonymous pulls everywhere (Docker Hub AND
+# quay.io return 401 for every tag) in their mid-2025 licensing retreat, so there is nothing left
+# to pull. This is a local-only image tag produced by `minio/Dockerfile` next to this file; the
+# RELEASE tag below MUST stay in sync with the `git clone --branch` tag in that Dockerfile.
+MINIO_IMAGE = "ymerflow/minio:RELEASE.2025-09-07T16-13-09Z"
+MINIO_DOCKERFILE_DIR = os.path.join(os.path.dirname(__file__), "minio")
 
 MINIO_NAMESPACE = "minio"
 JOBS_NAMESPACE = "ymerflow-jobs"
 
 # Matches the console NodePort on the Service applied by _bootstrap_async() below.
 CONSOLE_NODE_PORT = 30901
+
+
+def _ensure_minio_image() -> None:
+    """Build MINIO_IMAGE into minikube's Docker daemon from minio/Dockerfile, unless it's already
+    there. Build-if-absent keeps re-provisioning a node that already has the image (e.g. prod)
+    instant, while a cold/fresh minikube compiles it once from our fork (see MINIO_IMAGE comment).
+    `minikube image build` targets the node's image store directly — the same store the
+    IfNotPresent Deployment reads — so no registry is ever involved."""
+    present = subprocess.run(
+        ["minikube", "ssh", "--", "docker", "image", "inspect", MINIO_IMAGE],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    if present.returncode == 0:
+        return
+    subprocess.run(
+        ["minikube", "image", "build", "-t", MINIO_IMAGE, MINIO_DOCKERFILE_DIR], check=True,
+    )
 
 
 def _ensure_self_signed_cert(cert_dir: str) -> tuple[str, str]:
@@ -245,11 +265,12 @@ class MinioProtocolHandler(StorageProtocolHandler):
         # protocol (e.g. gar) was active, exactly like the same bug fixed in
         # MinikubeClusterProvider.bootstrap() (cluster_provider.py).
         ensure_minikube_running(config, require_insecure_registries=False)
-        # Pre-pull into minikube's Docker daemon before applying the Deployment, so its pod starts
-        # instantly instead of racing a pull against a startup timeout — moved from the deleted
-        # dev/prepull-images.sh/dev/images.env (see docs/plans/generic-deployment-orchestration.md,
-        # Phase 3): this protocol owns MINIO_IMAGE, so it's the one place that needs to know it.
-        subprocess.run(["minikube", "ssh", "--", "docker", "pull", MINIO_IMAGE], check=True)
+        # Make sure MINIO_IMAGE exists in minikube's Docker daemon before applying the Deployment
+        # (which uses imagePullPolicy=IfNotPresent, so a present image is never re-pulled), so its
+        # pod starts instantly instead of racing a pull against a startup timeout. We build it from
+        # source rather than pull it — see MINIO_IMAGE's comment. This protocol owns MINIO_IMAGE,
+        # so it's the one place that needs to know it.
+        _ensure_minio_image()
         root_user = os.environ.get("MINIO_ROOT_USER", config.get("admin_access_key") or settings.minio_root_user)
         root_password = os.environ.get(
             "MINIO_ROOT_PASSWORD", config.get("admin_secret_key") or settings.minio_root_password)
