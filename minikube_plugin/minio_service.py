@@ -183,6 +183,16 @@ def setup_project_storage(
             return results
 
         # 2. Create IAM policy
+        #
+        # A fan-out fragment pod writes its output into the content-addressed fragment store at
+        # `fragments/{hash}/{batch_id}/…` and, last, the `fragments/{hash}/info.json` commit marker —
+        # so PutObject must cover `fragments/*` alongside the whole-dataset `processes/*` path (the
+        # non-fan-out run still writes `processes/{id}/{version}/datasets/…` + its version-level
+        # completion marker). See docs/plans/parallelization-cleanup.md §1 (deviations 1, 2, 4). This
+        # static-key policy is project-wide (one credential per project), so it grants `fragments/*`
+        # for the whole project rather than a per-batch `fragments/{hash}/` slice; the per-job
+        # least-privilege narrowing belongs in the short-lived mint (MinioProtocolHandler.mint),
+        # which is still a stub — noted there.
         policy = {
             "Version": "2012-10-17",
             "Statement": [
@@ -197,7 +207,10 @@ def setup_project_storage(
                 {
                     "Effect": "Allow",
                     "Action": ["s3:PutObject"],
-                    "Resource": [f"arn:aws:s3:::{bucket_name}/processes/*"]
+                    "Resource": [
+                        f"arn:aws:s3:::{bucket_name}/processes/*",
+                        f"arn:aws:s3:::{bucket_name}/fragments/*",
+                    ]
                 },
                 {
                     "Effect": "Allow",

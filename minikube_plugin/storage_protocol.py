@@ -211,6 +211,12 @@ class MinioProtocolHandler(StorageProtocolHandler):
         )
 
     def mint(self, project, backend) -> dict:
+        # When implemented, the per-job credential should be scoped to `fragments/{hash}/` for each
+        # fragment hash the batch runs (the coordinator knows them at launch) — the whole hash dir,
+        # not `{batch_id}`-narrowed, not the version prefix, not bucket-wide — so a batch cannot
+        # write outside its own keys' store dirs (docs/plans/parallelization-cleanup.md §1,
+        # deviation 4 + least-privilege re-validation). Until then the static-key strategy's
+        # project-wide `fragments/*` grant (minio_service.setup_project_storage) is what pods use.
         raise NotImplementedError(
             "MinIO short-lived credential minting (expiring service account / native STS) "
             "is not implemented yet"
